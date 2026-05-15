@@ -1,10 +1,6 @@
 # Codex Relay
 
 <p align="center">
-  <img src="./apps/mobile/assets/images/icon.png" alt="Codex Relay app icon" width="96" />
-</p>
-
-<p align="center">
   <strong>Use Codex from your phone while the real work stays on your computer.</strong>
 </p>
 
