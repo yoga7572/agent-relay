@@ -25,19 +25,26 @@ Fork 目标：在 Codex Relay 的既有会话协议上，把 Claude Code 与 Cur
 
 ## 已验证（2026-07-20）
 
-- 272 tests 通过、4 skipped（276 total）；typecheck / oxlint 干净。
+- 273 tests 通过、4 skipped（277 total）；typecheck / oxlint 干净。
 - 真机数据 smoke：本地起 server 后 `/v1/threads` 列出 51 条真实历史（30 claude + 21 cursor），detail 正常回放中文转录。
 - live turn 链路：SSE created→delta→completed 全链在 fake provider 集成测试覆盖；Cursor ACP 有独立协议 fixture 覆盖 initialize/auth/new/prompt/permission/question/plan/todos/task/image/cancel。真实 CLI turn 仍因两个 CLI 未登录（`cursor-agent` Not logged in、`claude` OAuth expired）走到干净错误。
 - Cursor IDE mirror：fixture 实测文件增量 append → 250ms tail → `thread.message.created` SSE；系统标签清洗、重试去重与取消 watcher 均有回归测试。
 - Cursor 可见内容：真实 transcript smoke 已确认 `Explored SKILL.md`、`Ran Check resume skill provenance and git state`、`Audit upgrade diff` 分别映射为 toolActivity / commandExecution / subagentAction，而不是把 tool JSON 或系统包装直接展示给用户。
+- **服务端 E2E（真实数据形态，2026-07-20 晚）**：复制真实 Cursor IDE transcript 与 Claude 会话到临时 projects 布局，走真 `createApp` HTTP 层 15/15 断言通过——列表合并、标题/消息系统标签清洗、被动镜像 SSE 在文件 append 后 ≤500ms 送达（Cursor 与 Claude 双向验证）。
+- **Codex 走 自定义网关**：网关 `/v1/responses` 直探 200 + 流式响应正常；`CODEX_RELAY_LIVE_APP_SERVER_TEST=1` 真 app-server turn 测试通过（prompt→SSE→mobile reducer 全链 `relay-live-ok` 回显），即 relay→app-server→自定义网关整链可用，仅剩真机屏幕点验。
+- **共享 socket 模式**：两个独立 app-server client attach 同一 unix socket、共享线程并互收 `thread/started` 通知的 live 测试通过；陈旧 socket 文件（crash 残留）曾导致 ECONNREFUSED + 手动删文件，现已在 relay 内自愈（见下）并带回归测试，毒化 socket 连跑 3 次 live 全绿。
+
+## 共享 socket 自愈（2026-07-20 修复）
+
+- **症状**：共享 app-server crash / 被 kill 后留下 `~/.codex/app-server-control/app-server-control.sock` 残骸文件，下次 attach 报 ECONNREFUSED，且新 spawn 的 server bind 失败退出，需要人工删文件。
+- **修复**（`app-server.ts`）：attach 失败（说明无人监听）后先 unlink 残留 socket 再 spawn；并且当两个 client 竞速 spawn 时，输掉的子进程退出不再误杀已 attach 成功的健康连接（仅在 socket 非 OPEN 时才当作故障重连）。
+- 回归测试：`test/app-server.test.ts`（stale removal + relay-owned connect）；live 复现验证 3 连绿。
 
 ## Gap（需用户动作 / 后续切片）
 
-1. `cursor-agent login` 与 claude 认证修复后重跑一条真实 turn。
-2. Claude thinking delta 暂不渲染为独立消息（v1 忽略）。
-3. Cursor ACP 已具审批门；真机验收仍依赖先执行 `cursor-agent login`。
-4. 运行中 provider 线程不支持中途 queue 输入（codex 独有能力）。
-5. Cursor IDE → 手机现为实时只读镜像；手机 → 当前已打开的 Cursor Window 不能注入同一条运行中 turn（Cursor 尚无公开 IDE attach/steer API）。手机可控会话走独立 ACP `session/new|load`，UI 后续需明确区分 IDE Mirror 与 Mac Agent。
+4. Claude thinking delta 暂不渲染为独立消息（v1 忽略）。
+5. 运行中 provider 线程不支持中途 queue 输入（codex 独有能力）。
+6. Cursor IDE → 手机现为实时只读镜像；手机 → 当前已打开的 Cursor Window 不能注入同一条运行中 turn（Cursor 尚无公开 IDE attach/steer API）。手机可控会话走独立 ACP `session/new|load`，UI 后续需明确区分 IDE Mirror 与 Mac Agent。
 
 ## 进程持久化 / tmux
 
