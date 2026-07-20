@@ -2,7 +2,7 @@ import type { ConfigContext, ExpoConfig } from "expo/config";
 
 export default function appConfig(_context: ConfigContext): ExpoConfig {
   return {
-    name: "Codex Relay",
+    name: "Agent Relay",
     slug: "codex-relay",
     version: "1.4.0",
     orientation: "portrait",
@@ -11,7 +11,7 @@ export default function appConfig(_context: ConfigContext): ExpoConfig {
     userInterfaceStyle: "automatic",
     ios: {
       icon: "./assets/images/icon.png",
-      bundleIdentifier: "com.gronstudio.codexrelay",
+      bundleIdentifier: "studio.lambsmall.agentrelay",
       supportsTablet: true,
       infoPlist: {
         NSAppTransportSecurity: {
@@ -36,7 +36,7 @@ export default function appConfig(_context: ConfigContext): ExpoConfig {
         monochromeImage: "./assets/images/android-icon-monochrome.png",
       },
       predictiveBackGestureEnabled: false,
-      package: "com.gronstudio.codexrelay",
+      package: "studio.lambsmall.agentrelay",
       permissions: ["android.permission.CAMERA", "android.permission.POST_NOTIFICATIONS"],
     },
     web: {
