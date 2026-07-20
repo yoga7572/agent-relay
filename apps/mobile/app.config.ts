@@ -84,6 +84,7 @@ export default function appConfig(_context: ConfigContext): ExpoConfig {
       "expo-font",
       "expo-image",
       "expo-notifications",
+      "./plugins/with-no-push-entitlement.js",
       "expo-system-ui",
       "expo-web-browser",
       "@hot-updater/react-native",
