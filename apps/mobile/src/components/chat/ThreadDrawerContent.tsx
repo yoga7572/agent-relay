@@ -1044,7 +1044,10 @@ function WorkspaceBrowserModal({
   isCreatingThread: boolean;
   isLoadingWorkspaces: boolean;
   onClose: () => void;
-  onCreateThread: (workspacePath: string | undefined, provider?: AgentProviderName) => Promise<void>;
+  onCreateThread: (
+    workspacePath: string | undefined,
+    provider?: AgentProviderName,
+  ) => Promise<void>;
   onLoadWorkspaceDirectories: (path?: string) => Promise<void>;
   visible: boolean;
   workspaceBrowser: WorkspaceBrowser | undefined;
@@ -1162,10 +1165,7 @@ function WorkspaceBrowserModal({
                       style={[styles.providerPillDot, { backgroundColor: providerTint(provider) }]}
                     />
                     <Text
-                      style={[
-                        styles.providerPillText,
-                        selected && styles.providerPillTextSelected,
-                      ]}
+                      style={[styles.providerPillText, selected && styles.providerPillTextSelected]}
                     >
                       {providerLabel(provider)}
                     </Text>

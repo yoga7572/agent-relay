@@ -1,4 +1,5 @@
-import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { access, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -75,6 +76,41 @@ describe("CodexAppServerClient shared socket mode", () => {
     } finally {
       client.close();
       await server.close();
+      await rm(codexHome, { force: true, recursive: true });
+    }
+  });
+
+  it("removes a stale socket file before spawning its own shared app-server", async () => {
+    const codexHome = await mkdtemp(join(tmpdir(), "codex-relay-app-server-"));
+    const socketPath = join(codexHome, "app-server-control", "app-server-control.sock");
+    await mkdir(dirname(socketPath), { recursive: true });
+    // Leave a socket file behind with nobody listening, like a crashed server.
+    await writeFile(socketPath, "");
+    vi.stubEnv("CODEX_HOME", codexHome);
+    vi.stubEnv("CODEX_RELAY_APP_SERVER_MODE", "socket");
+
+    let server: SharedSocketServer | undefined;
+    const startSharedServer = vi.fn(async () => {
+      // The stale file must be gone before the real spawn would bind it.
+      await expect(access(socketPath)).rejects.toThrow();
+      server = await startSharedSocketServer(socketPath);
+      return spawn("sleep", ["30"]) as ChildProcessWithoutNullStreams;
+    });
+    const client = new CodexAppServerClient({ startSharedServer });
+
+    try {
+      await client.initialize();
+      expect(startSharedServer).toHaveBeenCalledTimes(1);
+      expect(relayDebugLog).toHaveBeenCalledWith("app_server.shared_socket.stale_removed", {
+        socketPath,
+      });
+      expect(relayDebugLog).toHaveBeenCalledWith("app_server.shared_socket.connected", {
+        ownership: "relay-owned",
+        socketPath,
+      });
+    } finally {
+      client.close();
+      await server?.close();
       await rm(codexHome, { force: true, recursive: true });
     }
   });

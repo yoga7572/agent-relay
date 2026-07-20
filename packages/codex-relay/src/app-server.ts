@@ -1,5 +1,5 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { access } from "node:fs/promises";
+import { access, unlink } from "node:fs/promises";
 import { connect } from "node:net";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -492,6 +492,7 @@ export class CodexAppServerClient {
       if (this.sharedServer) {
         throw attachError;
       }
+      await removeStaleSharedSocket();
     }
 
     const sharedServer = await this.startSharedServer();
@@ -532,7 +533,11 @@ export class CodexAppServerClient {
         message: error.message,
         ownership: "relay-owned",
       });
-      if (this.socket) {
+      // When two clients race to spawn the shared server, the losing child
+      // exits while our socket is happily attached to the winner. A healthy
+      // open socket means the exit is not a failure; real server death closes
+      // the socket, which its own close handler already turns into a reconnect.
+      if (this.socket && this.socket.readyState !== WebSocket.OPEN) {
         this.handleSharedSocketFailure(this.socket, error);
       }
     });
@@ -834,6 +839,25 @@ function sharedCodexAppServerSocketPath() {
     "app-server-control",
     "app-server-control.sock",
   );
+}
+
+/**
+ * A crashed (or killed) shared app-server leaves its Unix socket file behind.
+ * Attaching then fails with ECONNREFUSED, and a freshly spawned server can
+ * fail to bind the leftover path. Only reached after an attach attempt failed,
+ * so nobody is listening and the file is safe to remove.
+ */
+async function removeStaleSharedSocket() {
+  if (resolveCodexSharedAppServerRemoteAddress() !== "unix://") {
+    return;
+  }
+  const socketPath = sharedCodexAppServerSocketPath();
+  try {
+    await unlink(socketPath);
+    relayDebugLog("app_server.shared_socket.stale_removed", { socketPath });
+  } catch {
+    // Missing file is the normal case.
+  }
 }
 
 function asError(error: unknown) {
