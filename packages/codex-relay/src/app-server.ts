@@ -34,6 +34,12 @@ type PendingRequest = {
 
 type SharedAppServerOwnership = "attached" | "relay-owned";
 
+// Protocol anchor: the AppServer* types below are hand-written against the
+// experimental app-server API. Their method names are machine-checked against
+// the vendored schemas in ../protocol (regenerate with pnpm generate:protocol,
+// guarded by test/protocol-drift.test.ts, including a live check against the
+// installed codex CLI).
+
 export type CodexAppServerClientOptions = {
   startSharedServer?: () => Promise<ChildProcessWithoutNullStreams>;
 };
