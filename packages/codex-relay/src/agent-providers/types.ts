@@ -1,4 +1,10 @@
-import type { AgentProviderName, ThreadSummary } from "../api-schema.js";
+import type {
+  AgentProviderName,
+  ChatMessageKind,
+  ChatMessageRole,
+  ChatMessageState,
+  ThreadSummary,
+} from "../api-schema.js";
 
 /** Providers other than the built-in Codex paths. */
 export type ExternalAgentProviderName = Exclude<AgentProviderName, "codex">;
@@ -31,11 +37,18 @@ export type ProviderTurnEvent =
 
 export type ProviderTurnEmit = (event: ProviderTurnEvent) => void;
 
-export type ProviderThreadHistory = {
-  messages: Array<{ role: "user" | "assistant"; content: string; createdAt?: string }>;
+export type ProviderTranscriptMessage = {
+  role: ChatMessageRole;
+  content: string;
+  createdAt?: string;
+  details?: Record<string, unknown>;
+  kind?: ChatMessageKind;
+  state?: ChatMessageState;
 };
 
-export type ProviderTranscriptMessage = ProviderThreadHistory["messages"][number];
+export type ProviderThreadHistory = {
+  messages: ProviderTranscriptMessage[];
+};
 
 export type ProviderWatchInput = {
   nativeThreadId: string;

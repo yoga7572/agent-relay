@@ -2,6 +2,7 @@ import { createReadStream } from "node:fs";
 import { readdir, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
+import type { ChatMessageKind, ChatMessageRole, ChatMessageState } from "../api-schema.js";
 
 /**
  * Shared helpers for scanning provider-local jsonl session stores
@@ -10,12 +11,17 @@ import { createInterface } from "node:readline";
  */
 
 export type NormalizedHistoryEntry = {
-  role: "user" | "assistant";
+  role: ChatMessageRole;
   content: string;
   createdAt?: string;
+  details?: Record<string, unknown>;
+  kind?: ChatMessageKind;
+  state?: ChatMessageState;
 };
 
-export type JsonlLineNormalizer = (line: string) => NormalizedHistoryEntry | undefined;
+export type JsonlLineNormalizer = (
+  line: string,
+) => NormalizedHistoryEntry | NormalizedHistoryEntry[] | undefined;
 
 const TITLE_SCAN_MAX_LINES = 40;
 
@@ -66,10 +72,7 @@ export async function readNormalizedHistory(
   const lines = createInterface({ input: stream, crlfDelay: Number.POSITIVE_INFINITY });
   try {
     for await (const line of lines) {
-      const entry = normalize(line);
-      if (entry) {
-        entries.push(entry);
-      }
+      entries.push(...normalizedEntries(normalize(line)));
     }
   } finally {
     lines.close();
@@ -136,11 +139,12 @@ export async function firstUserTitle(
   try {
     for await (const line of lines) {
       scanned += 1;
-      const entry = normalize(line);
-      if (entry?.role === "user") {
-        const cleaned = cleanUserTitleText(entry.content);
-        if (cleaned) {
-          return cleaned.slice(0, 80);
+      for (const entry of normalizedEntries(normalize(line))) {
+        if (entry.role === "user") {
+          const cleaned = cleanUserTitleText(entry.content);
+          if (cleaned) {
+            return cleaned.slice(0, 80);
+          }
         }
       }
       if (scanned >= TITLE_SCAN_MAX_LINES) {
@@ -152,6 +156,15 @@ export async function firstUserTitle(
     stream.destroy();
   }
   return undefined;
+}
+
+export function normalizedEntries(
+  result: ReturnType<JsonlLineNormalizer>,
+): NormalizedHistoryEntry[] {
+  if (!result) {
+    return [];
+  }
+  return Array.isArray(result) ? result : [result];
 }
 
 export type SessionFileEntry = {

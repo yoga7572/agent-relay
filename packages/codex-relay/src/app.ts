@@ -173,6 +173,7 @@ import {
   prefixedThreadId,
   type AgentProvider,
   type ExternalAgentProviderName,
+  type ProviderThreadHistory,
 } from "./agent-providers/types.js";
 
 const defaultWorkspacePath = process.cwd();
@@ -327,7 +328,9 @@ export function createApp(options: AppOptions = {}) {
         : new CodexAppServerClient()
       : options.appServer;
   const codex = options.codex ?? createCodexClient();
-  const defaultAgentProviders = process.env.VITEST ? [] : [new ClaudeProvider(), new CursorProvider()];
+  const defaultAgentProviders = process.env.VITEST
+    ? []
+    : [new ClaudeProvider(), new CursorProvider()];
   const agentProviders = new Map<ExternalAgentProviderName, AgentProvider>(
     (options.agentProviders ?? defaultAgentProviders).map((provider) => [provider.name, provider]),
   );
@@ -402,7 +405,7 @@ export function createApp(options: AppOptions = {}) {
 
   const providerHistoryMessages = (
     threadId: string,
-    history: { messages: Array<{ role: "user" | "assistant"; content: string; createdAt?: string }> },
+    history: ProviderThreadHistory,
   ): ChatMessage[] => {
     const fallbackTimestamp = new Date().toISOString();
     return history.messages.map((entry, index) =>
@@ -410,10 +413,11 @@ export function createApp(options: AppOptions = {}) {
         id: `${threadId}-history-${index}`,
         threadId,
         role: entry.role,
-        kind: "chat",
+        kind: entry.kind ?? "chat",
         content: entry.content,
+        details: entry.details,
         createdAt: entry.createdAt ?? fallbackTimestamp,
-        state: "completed",
+        state: entry.state ?? "completed",
       }),
     );
   };
@@ -459,7 +463,7 @@ export function createApp(options: AppOptions = {}) {
     }
     const known = threads.get(threadId);
     const cachedMessages = messagesByThreadId.get(threadId) ?? [];
-    let history: { messages: Array<{ role: "user" | "assistant"; content: string; createdAt?: string }> } | undefined;
+    let history: ProviderThreadHistory | undefined;
     try {
       history = await provider.readThreadHistory(parsedId.nativeId);
     } catch (error) {
@@ -2616,9 +2620,7 @@ export function createApp(options: AppOptions = {}) {
         id: pendingThreadId,
         provider: provider.name,
         title:
-          parsed.data.title ??
-          titleFromPrompt(parsed.data.prompt) ??
-          `New ${provider.name} thread`,
+          parsed.data.title ?? titleFromPrompt(parsed.data.prompt) ?? `New ${provider.name} thread`,
         createdAt: now,
         updatedAt: now,
         state: "idle",
@@ -3156,6 +3158,7 @@ export function createApp(options: AppOptions = {}) {
                   const currentMessages = messagesByThreadId.get(threadId) ?? [];
                   const previous = currentMessages.at(-1);
                   if (
+                    entry.role === "user" &&
                     previous?.role === entry.role &&
                     previous.content === entry.content
                   ) {
@@ -3165,7 +3168,9 @@ export function createApp(options: AppOptions = {}) {
                     role: entry.role,
                     content: entry.content,
                     createdAt: entry.createdAt,
-                    state: "completed",
+                    details: entry.details,
+                    kind: entry.kind,
+                    state: entry.state ?? "completed",
                   });
                   const thread = updateThread(threads, messagesByThreadId, threadId, {
                     state: providerThread.state,

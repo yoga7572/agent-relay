@@ -169,8 +169,13 @@ describe("CursorProvider session store", () => {
 
     const history = await provider.readThreadHistory("uuid-1");
     expect(history?.messages).toEqual([
-      { role: "user", content: "查一下测试为什么挂" },
-      { role: "assistant", content: "看起来是路径问题。" },
+      { role: "user", kind: "chat", content: "查一下测试为什么挂", createdAt: undefined },
+      {
+        role: "assistant",
+        kind: "chat",
+        content: "看起来是路径问题。",
+        state: "completed",
+      },
     ]);
   });
 
@@ -228,17 +233,118 @@ describe("CursorProvider session store", () => {
 
     await waitUntil(() => received.length === 2);
     expect(received).toEqual([
-      { role: "user", content: "继续执行", createdAt: "2026-07-20T09:24:00.000Z" },
-      { role: "assistant", content: "正在处理", createdAt: undefined },
+      {
+        role: "user",
+        kind: "chat",
+        content: "继续执行",
+        createdAt: "2026-07-20T09:24:00.000Z",
+      },
+      { role: "assistant", kind: "chat", content: "正在处理", state: "completed" },
     ]);
     dispose?.();
     await provider.shutdown();
+  });
+
+  it("maps Cursor-visible text, thinking, tools, subagents, and plans", async () => {
+    const projectsDir = await makeTempDir("cursor-visible-");
+    const transcriptDir = join(projectsDir, "proj", "agent-transcripts", "visible-1");
+    await mkdir(transcriptDir, { recursive: true });
+    await writeFile(
+      join(transcriptDir, "visible-1.jsonl"),
+      [
+        JSON.stringify({
+          role: "assistant",
+          message: {
+            content: [
+              { type: "text", text: "**Inspecting repository**\n\nI need to read the files." },
+              { type: "tool_use", name: "ReadFile", input: { path: "/tmp/SKILL.md" } },
+              {
+                type: "tool_use",
+                name: "Shell",
+                input: { command: "git status", description: "Check git state" },
+              },
+              {
+                type: "tool_use",
+                name: "Subagent",
+                input: { description: "审计升级差异", prompt: "inspect" },
+              },
+              {
+                type: "tool_use",
+                name: "TodoWrite",
+                input: {
+                  todos: [
+                    { content: "读取仓库", status: "completed" },
+                    { content: "运行测试", status: "in_progress" },
+                  ],
+                },
+              },
+            ],
+          },
+        }),
+        JSON.stringify({
+          role: "assistant",
+          message: { content: [{ type: "text", text: "已完成仓库检查。" }] },
+        }),
+        "",
+      ].join("\n"),
+    );
+
+    const provider = new CursorProvider({ projectsDir });
+    const history = await provider.readThreadHistory("visible-1");
+    expect(
+      history?.messages.map(({ role, kind, content, details }) => ({
+        role,
+        kind,
+        content,
+        label: details?.label,
+      })),
+    ).toEqual([
+      {
+        role: "reasoning",
+        kind: "thinking",
+        content: "**Inspecting repository**\n\nI need to read the files.",
+        label: undefined,
+      },
+      {
+        role: "tool",
+        kind: "toolActivity",
+        content: "SKILL.md",
+        label: "Explored",
+      },
+      {
+        role: "tool",
+        kind: "commandExecution",
+        content: "Check git state",
+        label: undefined,
+      },
+      {
+        role: "tool",
+        kind: "subagentAction",
+        content: "审计升级差异",
+        label: undefined,
+      },
+      {
+        role: "status",
+        kind: "plan",
+        content: "✓ 读取仓库\n• 运行测试",
+        label: undefined,
+      },
+      {
+        role: "assistant",
+        kind: "chat",
+        content: "已完成仓库检查。",
+        label: undefined,
+      },
+    ]);
   });
 });
 
 type FakeTurnScript = (input: ProviderRunInput) => void | Promise<void>;
 
-function createFakeProvider(name: "claude" | "cursor", script: FakeTurnScript): AgentProvider & {
+function createFakeProvider(
+  name: "claude" | "cursor",
+  script: FakeTurnScript,
+): AgentProvider & {
   interrupted: string[];
 } {
   const interrupted: string[] = [];
@@ -291,7 +397,9 @@ describe("agent provider app integration", () => {
     const body = await response.json();
 
     expect(response.status).toBe(200);
-    const providerThread = body.threads.find((thread: { id: string }) => thread.id === "claude:disk-1");
+    const providerThread = body.threads.find(
+      (thread: { id: string }) => thread.id === "claude:disk-1",
+    );
     expect(providerThread).toBeDefined();
     expect(providerThread.provider).toBe("claude");
   });
@@ -450,7 +558,11 @@ describe("agent provider app integration", () => {
           type: "approval.request",
           approvalId: "claude-req-1",
           content: "Use tool Bash",
-          details: { approvalId: "claude-req-1", approvalKind: "commandExecution", command: "Bash" },
+          details: {
+            approvalId: "claude-req-1",
+            approvalKind: "commandExecution",
+            command: "Bash",
+          },
           resolve: (decision) => {
             decisions.push(decision);
             resolve();

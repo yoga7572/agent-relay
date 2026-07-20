@@ -624,8 +624,8 @@ function activityModel(message: ChatMessage): ActivityModel {
     default:
       return {
         color: "#78B88B",
-        label: "Called",
-        detail: toolDetail(message),
+        label: stringDetail(message, "label") ?? "Called",
+        detail: stringDetail(message, "detail") ?? toolDetail(message),
       };
   }
 }

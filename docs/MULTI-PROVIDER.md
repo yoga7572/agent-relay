@@ -8,7 +8,7 @@ Fork 目标：在 Codex Relay 的既有会话协议上，把 Claude Code 与 Cur
 - **适配器**：`packages/codex-relay/src/agent-providers/`
   - `types.ts` — `AgentProvider` 接口（listThreads / readThreadHistory / watchThread / runTurn / interrupt）+ 前缀 id 工具。
   - `claude.ts` — `claude -p --input-format stream-json --output-format stream-json --permission-prompt-tool stdio [--resume]`；工具审批经 `control_request` ↔ 共享 `/v1/approvals` 端点。
-  - `cursor.ts` — 手机发起 turn 时走 `cursor-agent -p --output-format stream-json [--resume]`；打开 Cursor IDE 会话时对选中 JSONL 做 250ms 增量 tail，经同一 SSE 契约被动镜像桌面输出。
+  - `cursor.ts` — 手机发起 turn 时走 `cursor-agent -p --output-format stream-json [--resume]`；打开 Cursor IDE 会话时对选中 JSONL 做 250ms 增量 tail，经同一 SSE 契约被动镜像桌面输出。JSONL 的 content blocks 会映射成手机原生消息：正文→chat、内部推理→thinking、Shell→commandExecution、读文件/搜索→toolActivity、文件编辑→fileChange、Subagent→subagentAction、TodoWrite→plan。
   - `session-files.ts` — 扫 `~/.claude/projects` 与 `~/.cursor/projects` 的 JSONL 会话仓（跨项目去重、剥离 `<timestamp>`/`<user_query>` 等系统包装、合并 Cursor 重试产生的连续重复用户消息）。
 - **新会话**：`POST /v1/threads {provider: "claude"}` 先建 `claude:pending-<uuid>` 占位；首条 turn 里 CLI 吐出原生 session id 后服务端原位换 id（复用 codex 本地线程同款 id 交换机制）。
 - **schema**：`ThreadSummary.provider?` / `CreateThreadRequest.provider?`（不传 = codex，向后兼容）。
@@ -26,6 +26,7 @@ Fork 目标：在 Codex Relay 的既有会话协议上，把 Claude Code 与 Cur
 - 真机数据 smoke：本地起 server 后 `/v1/threads` 列出 51 条真实历史（30 claude + 21 cursor），detail 正常回放中文转录。
 - live turn 链路：SSE created→delta→completed 全链在 fake provider 集成测试覆盖；真实 CLI turn 因两个 CLI 未登录（`cursor-agent` Not logged in、`claude` OAuth expired）走到了干净的 `thread.error`。
 - Cursor IDE mirror：fixture 实测文件增量 append → 250ms tail → `thread.message.created` SSE；系统标签清洗、重试去重与取消 watcher 均有回归测试。
+- Cursor 可见内容：真实 transcript smoke 已确认 `Explored SKILL.md`、`Ran Check resume skill provenance and git state`、`Audit upgrade diff` 分别映射为 toolActivity / commandExecution / subagentAction，而不是把 tool JSON 或系统包装直接展示给用户。
 
 ## Gap（需用户动作 / 后续切片）
 
