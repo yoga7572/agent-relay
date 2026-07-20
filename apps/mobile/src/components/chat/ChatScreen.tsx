@@ -137,6 +137,8 @@ import {
 import { addWorkspacePreviewTab } from "@/state/workspace-preview-store";
 
 import { ChatControls } from "./ChatControls";
+import { ProviderBadge } from "./ProviderBadge";
+import { providerFromThreadId } from "@/lib/agent-provider";
 import {
   modelForSelection,
   normalizeRuntimePreferencesForModels,
@@ -468,6 +470,10 @@ export function ChatScreen({ initialPairingUrl }: ChatScreenProps = {}) {
   const activeThread =
     activeThreadDetailQuery.data?.thread ??
     (activeThreadId ? threadsById[activeThreadId] : undefined);
+  const activeProvider =
+    activeThread?.provider ??
+    (activeThreadId ? providerFromThreadId(activeThreadId) : undefined) ??
+    "codex";
   const isRunningAppThread = activeThread?.source === "app" && activeThread.state === "running";
   const activeWorkspacePath = activeThread?.cwd ?? workspacePath;
   const skillsQuery = useQuery({
@@ -2199,17 +2205,21 @@ export function ChatScreen({ initialPairingUrl }: ChatScreenProps = {}) {
       collaborationMode={collaborationMode}
       composerFocusRequestKey={composerFocusRequestKey}
       composerFooter={
-        <ChatControls
-          models={models}
-          runtimeMode={runtimeMode}
-          selectedReasoningEffort={selectedReasoningEffort}
-          selectedServiceTier={selectedServiceTier}
-          selectedModel={selectedModel}
-          onRuntimeModeChange={changeRuntimeMode}
-          onSelectedReasoningEffortChange={changeSelectedReasoningEffort}
-          onSelectedServiceTierChange={changeSelectedServiceTier}
-          onSelectedModelChange={changeSelectedModel}
-        />
+        activeProvider === "codex" ? (
+          <ChatControls
+            models={models}
+            runtimeMode={runtimeMode}
+            selectedReasoningEffort={selectedReasoningEffort}
+            selectedServiceTier={selectedServiceTier}
+            selectedModel={selectedModel}
+            onRuntimeModeChange={changeRuntimeMode}
+            onSelectedReasoningEffortChange={changeSelectedReasoningEffort}
+            onSelectedServiceTierChange={changeSelectedServiceTier}
+            onSelectedModelChange={changeSelectedModel}
+          />
+        ) : (
+          <ProviderBadge provider={activeProvider} />
+        )
       }
       contextWindowUsage={contextWindowUsage}
       goal={activeThread?.goal ?? null}

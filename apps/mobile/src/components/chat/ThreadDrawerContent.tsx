@@ -1,11 +1,11 @@
 import { LegendList, type LegendListRenderItemProps } from "@legendapp/list/react-native";
 import { useSelector } from "@legendapp/state/react";
 import { useMutation, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
-import type { ThreadSummary } from "codex-relay/api-schema";
+import type { AgentProviderName, ThreadSummary } from "codex-relay/api-schema";
 import { router } from "expo-router";
 import type { Drawer } from "expo-router/drawer";
 import type { ComponentProps } from "react";
-import { memo, useCallback, useEffect, useMemo, useReducer, useRef } from "react";
+import { memo, useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import {
   Alert,
   InteractionManager,
@@ -36,6 +36,7 @@ import { Text } from "@/components/ui/text";
 import { codexRelayRepositoryUrl } from "@/constants/links";
 import { Fonts } from "@/constants/theme";
 import { useTheme } from "@/hooks/use-theme";
+import { providerFromThreadId, providerLabel, providerTint } from "@/lib/agent-provider";
 import { hasCodexRelaySession } from "@/lib/codex-relay-api";
 import { hapticLightImpact, hapticSelection, hapticSuccess } from "@/lib/haptics";
 import {
@@ -562,7 +563,7 @@ function useThreadDrawerActions({
   }, [activeThread?.cwd, dispatchUi, loadWorkspaceDirectories, workspacePath]);
 
   const createNewThread = useCallback(
-    async (selectedWorkspacePath: string | undefined) => {
+    async (selectedWorkspacePath: string | undefined, provider?: AgentProviderName) => {
       if (isCreatingThread) {
         return;
       }
@@ -572,6 +573,7 @@ function useThreadDrawerActions({
         const response = await createThreadMutateAsync({
           title: "New chat",
           workspacePath: selectedWorkspacePath,
+          ...(provider && provider !== "codex" ? { provider } : {}),
         });
         setThreadDetailState(queryClient, response.thread, response.messages);
         setActiveThread(response.thread.id);
@@ -839,9 +841,22 @@ const DrawerRowItem = memo(function DrawerRowItem({
               <Text style={styles.threadTitle} numberOfLines={1}>
                 {item.thread.title}
               </Text>
-              <Text style={styles.threadTime} numberOfLines={1}>
-                {formatRelativeTime(item.thread.lastActivityAt ?? item.thread.updatedAt)}
-              </Text>
+              <View style={styles.threadMetaRow}>
+                {(() => {
+                  const provider = item.thread.provider ?? providerFromThreadId(item.thread.id);
+                  if (!provider || provider === "codex") {
+                    return null;
+                  }
+                  return (
+                    <Text style={[styles.threadProvider, { color: providerTint(provider) }]}>
+                      {providerLabel(provider)}
+                    </Text>
+                  );
+                })()}
+                <Text style={styles.threadTime} numberOfLines={1}>
+                  {formatRelativeTime(item.thread.lastActivityAt ?? item.thread.updatedAt)}
+                </Text>
+              </View>
             </View>
           </>
         )}
@@ -881,6 +896,7 @@ function areDrawerRowItemsEqual(previous: DrawerRowItemProps, next: DrawerRowIte
       previous.item.thread === next.item.thread ||
       (previous.item.thread.title === next.item.thread.title &&
         previous.item.thread.state === next.item.thread.state &&
+        previous.item.thread.provider === next.item.thread.provider &&
         previous.item.thread.lastActivityAt === next.item.thread.lastActivityAt &&
         previous.item.thread.updatedAt === next.item.thread.updatedAt)
     );
@@ -1028,13 +1044,14 @@ function WorkspaceBrowserModal({
   isCreatingThread: boolean;
   isLoadingWorkspaces: boolean;
   onClose: () => void;
-  onCreateThread: (workspacePath: string | undefined) => Promise<void>;
+  onCreateThread: (workspacePath: string | undefined, provider?: AgentProviderName) => Promise<void>;
   onLoadWorkspaceDirectories: (path?: string) => Promise<void>;
   visible: boolean;
   workspaceBrowser: WorkspaceBrowser | undefined;
   workspaceRows: WorkspaceBrowserRow[];
 }) {
   const theme = useTheme();
+  const [selectedProvider, setSelectedProvider] = useState<AgentProviderName>("codex");
 
   return (
     <Modal
@@ -1126,11 +1143,41 @@ function WorkspaceBrowserModal({
           </View>
 
           <View style={styles.workspaceDrawerFooter}>
+            <View style={styles.providerPickerRow}>
+              {(["codex", "claude", "cursor"] as const).map((provider) => {
+                const selected = selectedProvider === provider;
+                return (
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={`Use ${providerLabel(provider)} for this chat`}
+                    accessibilityState={{ selected }}
+                    key={provider}
+                    onPress={() => {
+                      hapticSelection();
+                      setSelectedProvider(provider);
+                    }}
+                    style={[styles.providerPill, selected && styles.providerPillSelected]}
+                  >
+                    <View
+                      style={[styles.providerPillDot, { backgroundColor: providerTint(provider) }]}
+                    />
+                    <Text
+                      style={[
+                        styles.providerPillText,
+                        selected && styles.providerPillTextSelected,
+                      ]}
+                    >
+                      {providerLabel(provider)}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
             <SheetActionRow
               accessibilityLabel="Create chat in current folder"
               disabled={isCreatingThread || isLoadingWorkspaces || !currentBrowserPath}
               icon="newChat"
-              onPress={() => void onCreateThread(currentBrowserPath)}
+              onPress={() => void onCreateThread(currentBrowserPath, selectedProvider)}
               selected
               title="New Chat Here"
               subtitle={projectName(currentBrowserPath)}
@@ -1668,6 +1715,53 @@ const styles = StyleSheet.create({
     fontSize: 11,
     lineHeight: 14,
     opacity: 0.62,
+  },
+  threadMetaRow: {
+    alignItems: "center",
+    flexDirection: "row",
+    gap: 6,
+    minWidth: 0,
+  },
+  threadProvider: {
+    fontFamily: Fonts.sansMedium,
+    fontSize: 10,
+    lineHeight: 14,
+  },
+  providerPickerRow: {
+    flexDirection: "row",
+    gap: 6,
+    marginBottom: 8,
+  },
+  providerPill: {
+    alignItems: "center",
+    backgroundColor: "rgba(255, 255, 255, 0.04)",
+    borderColor: "rgba(255, 255, 255, 0.09)",
+    borderCurve: "continuous",
+    borderRadius: 12,
+    borderWidth: 1,
+    flexDirection: "row",
+    gap: 5,
+    height: 28,
+    justifyContent: "center",
+    paddingHorizontal: 10,
+  },
+  providerPillSelected: {
+    backgroundColor: "rgba(255, 255, 255, 0.12)",
+    borderColor: "rgba(255, 255, 255, 0.28)",
+  },
+  providerPillDot: {
+    borderRadius: 3,
+    height: 6,
+    width: 6,
+  },
+  providerPillText: {
+    color: "rgba(243, 244, 246, 0.6)",
+    fontFamily: Fonts.sansMedium,
+    fontSize: 11,
+    lineHeight: 13,
+  },
+  providerPillTextSelected: {
+    color: "rgba(243, 244, 246, 0.95)",
   },
   threadSelected: {
     backgroundColor: "rgba(255, 255, 255, 0.075)",
