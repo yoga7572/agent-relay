@@ -1,8 +1,9 @@
 import { serve } from "@hono/node-server";
 import { fromByteArray, toByteArray } from "base64-js";
 import { createHash, randomBytes } from "node:crypto";
-import { access, copyFile, mkdir, readFile, writeFile } from "node:fs/promises";
-import { dirname } from "node:path";
+import { access, chmod, copyFile, mkdir, readFile, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import pc from "picocolors";
 import qrcode from "qrcode-terminal";
 
@@ -35,6 +36,7 @@ const dangerouslyAutoApprove = process.env.CODEX_RELAY_DANGEROUSLY_AUTO_APPROVE 
 const serverIdentity = await getServerIdentity();
 const approvalSecret = await getApprovalSecret();
 const hookSecret = await getHookSecret();
+await installHookForwarder();
 const debugLogPath = isRelayDebugEnabled()
   ? (process.env.CODEX_RELAY_DEBUG_LOG_PATH ?? (await prepareCodexRelayDataPath("debug.log")))
   : undefined;
@@ -270,7 +272,25 @@ async function getApprovalSecret() {
   }
 }
 
-/** Shared secret for local editor hook forwarders (see scripts/cursor-hook-forward.sh). */
+/**
+ * Copy the editor hook forwarder to the relay data directory so hooks.json
+ * entries reference a stable path that survives repo moves and reinstalls.
+ */
+async function installHookForwarder() {
+  const source = join(fileURLToPath(new URL(".", import.meta.url)), "..", "scripts", "hook-forward.sh");
+  const target = codexRelayDataPath("hook-forward.sh");
+  try {
+    await mkdir(dirname(target), { recursive: true });
+    await copyFile(source, target);
+    await chmod(target, 0o755);
+  } catch (error) {
+    relayDebugLog("relay.hook_forwarder.install_failed", {
+      message: error instanceof Error ? error.message : String(error),
+    });
+  }
+}
+
+/** Shared secret for local editor hook forwarders (see scripts/hook-forward.sh). */
 async function getHookSecret() {
   if (process.env.CODEX_RELAY_HOOK_SECRET) {
     return process.env.CODEX_RELAY_HOOK_SECRET;
