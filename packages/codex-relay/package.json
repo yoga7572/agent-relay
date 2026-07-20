@@ -41,6 +41,7 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@agentclientprotocol/sdk": "1.2.1",
     "@commander-js/extra-typings": "^14.0.0",
     "@hono/node-server": "^1.19.6",
     "@libsql/client": "0.17.4",

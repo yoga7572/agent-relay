@@ -8,7 +8,7 @@ Fork 目标：在 Codex Relay 的既有会话协议上，把 Claude Code 与 Cur
 - **适配器**：`packages/codex-relay/src/agent-providers/`
   - `types.ts` — `AgentProvider` 接口（listThreads / readThreadHistory / watchThread / runTurn / interrupt）+ 前缀 id 工具。
   - `claude.ts` — `claude -p --input-format stream-json --output-format stream-json --permission-prompt-tool stdio [--resume]`；工具审批经 `control_request` ↔ 共享 `/v1/approvals` 端点。
-  - `cursor.ts` — 手机发起 turn 时走 `cursor-agent -p --output-format stream-json [--resume]`；打开 Cursor IDE 会话时对选中 JSONL 做 250ms 增量 tail，经同一 SSE 契约被动镜像桌面输出。JSONL 的 content blocks 会映射成手机原生消息：正文→chat、内部推理→thinking、Shell→commandExecution、读文件/搜索→toolActivity、文件编辑→fileChange、Subagent→subagentAction、TodoWrite→plan。
+  - `cursor-acp.ts` / `cursor.ts` — 手机可控 turn 默认走官方 `cursor-agent acp`（JSON-RPC），支持流式正文/Thinking、tool/plan、permission、AskQuestion、plan approval、todos、subagent task、generated image 与 cancel。打开 Cursor IDE 会话时仍对选中 JSONL 做 250ms 增量 tail，仅作被动镜像。`CURSOR_AGENT_MODE=legacy` 只保留旧 session 兼容，并对 fabricated AskQuestion skip fail-closed。
   - `session-files.ts` — 扫 `~/.claude/projects` 与 `~/.cursor/projects` 的 JSONL 会话仓（跨项目去重、剥离 `<timestamp>`/`<user_query>` 等系统包装、合并 Cursor 重试产生的连续重复用户消息）。
 - **新会话**：`POST /v1/threads {provider: "claude"}` 先建 `claude:pending-<uuid>` 占位；首条 turn 里 CLI 吐出原生 session id 后服务端原位换 id（复用 codex 本地线程同款 id 交换机制）。
 - **schema**：`ThreadSummary.provider?` / `CreateThreadRequest.provider?`（不传 = codex，向后兼容）。
@@ -25,9 +25,9 @@ Fork 目标：在 Codex Relay 的既有会话协议上，把 Claude Code 与 Cur
 
 ## 已验证（2026-07-20）
 
-- 265 tests 通过、4 skipped（269 total；provider 测试 17 个）；typecheck / oxlint 干净。
+- 272 tests 通过、4 skipped（276 total）；typecheck / oxlint 干净。
 - 真机数据 smoke：本地起 server 后 `/v1/threads` 列出 51 条真实历史（30 claude + 21 cursor），detail 正常回放中文转录。
-- live turn 链路：SSE created→delta→completed 全链在 fake provider 集成测试覆盖；真实 CLI turn 因两个 CLI 未登录（`cursor-agent` Not logged in、`claude` OAuth expired）走到了干净的 `thread.error`。
+- live turn 链路：SSE created→delta→completed 全链在 fake provider 集成测试覆盖；Cursor ACP 有独立协议 fixture 覆盖 initialize/auth/new/prompt/permission/question/plan/todos/task/image/cancel。真实 CLI turn 仍因两个 CLI 未登录（`cursor-agent` Not logged in、`claude` OAuth expired）走到干净错误。
 - Cursor IDE mirror：fixture 实测文件增量 append → 250ms tail → `thread.message.created` SSE；系统标签清洗、重试去重与取消 watcher 均有回归测试。
 - Cursor 可见内容：真实 transcript smoke 已确认 `Explored SKILL.md`、`Ran Check resume skill provenance and git state`、`Audit upgrade diff` 分别映射为 toolActivity / commandExecution / subagentAction，而不是把 tool JSON 或系统包装直接展示给用户。
 
@@ -35,10 +35,10 @@ Fork 目标：在 Codex Relay 的既有会话协议上，把 Claude Code 与 Cur
 
 1. `cursor-agent login` 与 claude 认证修复后重跑一条真实 turn。
 2. Claude thinking delta 暂不渲染为独立消息（v1 忽略）。
-3. Cursor headless 无审批门（CLI 限制，上游一致）。
+3. Cursor ACP 已具审批门；真机验收仍依赖先执行 `cursor-agent login`。
 4. 运行中 provider 线程不支持中途 queue 输入（codex 独有能力）。
-5. Cursor IDE → 手机现为实时只读镜像；手机 → 当前已打开的 Cursor Window 不能注入同一条运行中 turn（Cursor 尚无公开 IDE attach/steer API）。手机发消息仍走 `cursor-agent --resume`，属于同一持久会话但不是同一 IDE 进程。
+5. Cursor IDE → 手机现为实时只读镜像；手机 → 当前已打开的 Cursor Window 不能注入同一条运行中 turn（Cursor 尚无公开 IDE attach/steer API）。手机可控会话走独立 ACP `session/new|load`，UI 后续需明确区分 IDE Mirror 与 Mac Agent。
 
 ## 进程持久化 / tmux
 
-当前 relay **不是 tmux 架构**：服务端是 Node `--bg` 进程，Codex 走 app-server 协议，Claude 走双向 stream-json 子进程，Cursor 走一次性 stream-json 子进程。tmux 不应替代这些结构化协议，否则审批、delta、tool event 会退化成终端字符抓取。后续若需要“relay 重启时当前 turn 也不丢”，tmux 只作为可选进程宿主，外层仍需 pipe/socket sidecar 把结构化事件接回 relay；Mac 登录自启和 crash restart 更适合由系统服务管理器承担。
+当前 relay **不是 tmux 架构**：服务端是 Node `--bg` 进程，Codex 走 app-server，Claude 走双向 stream-json，Cursor 走 ACP。tmux 不应替代这些结构化协议，否则审批、delta、tool event 会退化成终端字符抓取。后续若需要“relay 重启时当前 turn 也不丢”，tmux 只作为可选进程宿主，外层仍需 pipe/socket sidecar 把结构化事件接回 relay；Mac 登录自启和 crash restart 更适合由系统服务管理器承担。

@@ -8,6 +8,7 @@ import type {
 
 /** Providers other than the built-in Codex paths. */
 export type ExternalAgentProviderName = Exclude<AgentProviderName, "codex">;
+export type ProviderApprovalDecision = "approve" | "approve-for-session" | "deny" | "cancel";
 
 /**
  * Normalized events emitted by an agent provider while a turn is running.
@@ -30,7 +31,18 @@ export type ProviderTurnEvent =
       approvalId: string;
       content: string;
       details: Record<string, unknown>;
-      resolve: (decision: "approve" | "deny") => void;
+      resolve: (decision: ProviderApprovalDecision, answers?: string[]) => void;
+    }
+  | {
+      type: "input.request";
+      requestId: string;
+      questions: Array<{
+        id: string;
+        header?: string;
+        question: string;
+        options?: Array<{ label: string; description?: string }>;
+      }>;
+      resolve: (decision: ProviderApprovalDecision, answers?: string[]) => void;
     }
   | { type: "turn.completed"; result: string }
   | { type: "turn.failed"; error: string };

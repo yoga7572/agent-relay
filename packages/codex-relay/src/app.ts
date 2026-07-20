@@ -262,7 +262,10 @@ type PendingApproval = {
   questions?: PendingInputRequestQuestion[];
   requestId: number;
   /** Set for external agent-provider approvals (claude/cursor) instead of appServer. */
-  resolveExternal?: (decision: "approve" | "deny") => void;
+  resolveExternal?: (
+    decision: "approve" | "approve-for-session" | "deny" | "cancel",
+    answers?: string[],
+  ) => void;
   threadId: string;
   turnId?: string;
 };
@@ -554,6 +557,7 @@ export function createApp(options: AppOptions = {}) {
   }): Promise<void> => {
     let activeThreadId = input.threadId;
     let assistantMessage: ChatMessage | undefined;
+    let reasoningMessage: ChatMessage | undefined;
     const displayPrompt = stripPromptSkillMentions(input.prompt, input.skills);
     try {
       const userMessage = appendMessage(messagesByThreadId, activeThreadId, {
@@ -625,7 +629,34 @@ export function createApp(options: AppOptions = {}) {
               return;
             }
             case "reasoning.delta": {
-              // v1 gap: thinking deltas are not rendered as dedicated messages.
+              if (!reasoningMessage) {
+                reasoningMessage = appendMessage(messagesByThreadId, activeThreadId, {
+                  role: "reasoning",
+                  kind: "thinking",
+                  content: "",
+                  state: "streaming",
+                });
+                sendSse(input.controller, input.encoder, input.secureSession, {
+                  type: "thread.message.created",
+                  thread: threadSummary,
+                  message: reasoningMessage,
+                });
+              }
+              const patch = appendMessageDelta(
+                messagesByThreadId,
+                activeThreadId,
+                reasoningMessage.id,
+                event.text,
+              );
+              reasoningMessage = patch.message;
+              if (patch.delta) {
+                sendSse(input.controller, input.encoder, input.secureSession, {
+                  type: "thread.message.delta",
+                  threadId: activeThreadId,
+                  messageId: reasoningMessage.id,
+                  delta: patch.delta,
+                });
+              }
               return;
             }
             case "status.message": {
@@ -643,6 +674,34 @@ export function createApp(options: AppOptions = {}) {
                 type: "thread.message.created",
                 thread: threadSummary,
                 message: statusMessage,
+              });
+              return;
+            }
+            case "input.request": {
+              const questions = event.questions.map((question) => ({
+                header: question.header,
+                id: question.id,
+                options: question.options,
+                question: question.question,
+              }));
+              pendingApprovals.set(event.requestId, {
+                kind: "structuredUserInput",
+                method: `agentProvider/${input.provider.name}/input`,
+                questions,
+                requestId: -1,
+                resolveExternal: event.resolve,
+                threadId: activeThreadId,
+              });
+              threadSummary = updateThread(threads, messagesByThreadId, activeThreadId, {
+                state: "running",
+              });
+              sendSse(input.controller, input.encoder, input.secureSession, {
+                type: "thread.input_request.created",
+                request: pendingInputRequestFromApproval(
+                  { approvalId: event.requestId, questions },
+                  activeThreadId,
+                ),
+                thread: threadSummary,
               });
               return;
             }
@@ -694,6 +753,11 @@ export function createApp(options: AppOptions = {}) {
           state: "completed",
         });
       }
+      if (reasoningMessage) {
+        reasoningMessage = updateMessage(messagesByThreadId, activeThreadId, reasoningMessage.id, {
+          state: "completed",
+        });
+      }
       threadSummary = updateThread(threads, messagesByThreadId, activeThreadId, {
         state: "completed",
         lastResult: assistantMessage?.content || finalResult,
@@ -704,6 +768,13 @@ export function createApp(options: AppOptions = {}) {
           type: "thread.message.completed",
           thread: threadSummary,
           message: assistantMessage,
+        });
+      }
+      if (reasoningMessage) {
+        sendSse(input.controller, input.encoder, input.secureSession, {
+          type: "thread.message.completed",
+          thread: threadSummary,
+          message: reasoningMessage,
         });
       }
       sendSse(input.controller, input.encoder, input.secureSession, {
@@ -8328,9 +8399,7 @@ async function resolveAppServerRequest(
   answers: string[],
 ) {
   if (pending.resolveExternal) {
-    pending.resolveExternal(
-      decision === "approve" || decision === "approve-for-session" ? "approve" : "deny",
-    );
+    pending.resolveExternal(decision, answers);
     return;
   }
   if (!pending.appServer) {

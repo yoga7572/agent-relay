@@ -483,7 +483,7 @@ export class ClaudeProvider implements AgentProvider {
         this.respondControl(
           state,
           requestId,
-          decision === "approve"
+          decision === "approve" || decision === "approve-for-session"
             ? { behavior: "allow", updatedInput: toolInput }
             : { behavior: "deny", message: "Denied from Agent Relay mobile." },
         );
