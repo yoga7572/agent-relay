@@ -1,3 +1,4 @@
+import { accessSync, constants } from "node:fs";
 import { Codex } from "@openai/codex-sdk";
 import type { KnownReasoningEffort } from "./api-schema.js";
 
@@ -28,7 +29,32 @@ export type CodexClient = {
   resumeThread(threadId: string, options?: CodexThreadOptions): CodexThread;
 };
 
+// Fallback for machines where the npm-vendored codex binary is unavailable
+// (e.g. optional platform deps were skipped): reuse CODEX_BIN or the codex
+// bundled inside the ChatGPT desktop app instead of failing at startup.
+const MACOS_BUNDLED_CODEX = "/Applications/ChatGPT.app/Contents/Resources/codex";
+
+export function resolveCodexPathOverride(env: NodeJS.ProcessEnv = process.env) {
+  const candidates = [env.CODEX_BIN?.trim(), MACOS_BUNDLED_CODEX];
+  for (const candidate of candidates) {
+    if (!candidate) {
+      continue;
+    }
+    try {
+      accessSync(candidate, constants.X_OK);
+      return candidate;
+    } catch {
+      // keep looking
+    }
+  }
+  return undefined;
+}
+
 export function createCodexClient(): CodexClient {
+  const codexPathOverride = resolveCodexPathOverride();
+  if (codexPathOverride) {
+    return new Codex({ codexPathOverride }) as CodexClient;
+  }
   return new Codex() as CodexClient;
 }
 
