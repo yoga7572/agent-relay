@@ -897,13 +897,21 @@ export function createApp(options: AppOptions = {}) {
     } catch {
       return c.json(apiError("invalid_request", "Hook payload must be JSON."), 400);
     }
+    // Cursor hooks send conversation_id; Claude Code hooks send session_id.
     const nativeThreadId =
-      typeof payload.conversation_id === "string" ? payload.conversation_id : undefined;
+      typeof payload.conversation_id === "string"
+        ? payload.conversation_id
+        : typeof payload.session_id === "string"
+          ? payload.session_id
+          : undefined;
     const hookEventName =
       typeof payload.hook_event_name === "string" ? payload.hook_event_name : undefined;
     if (!nativeThreadId || !hookEventName) {
       return c.json(
-        apiError("invalid_request", "Hook payload needs conversation_id and hook_event_name."),
+        apiError(
+          "invalid_request",
+          "Hook payload needs conversation_id/session_id and hook_event_name.",
+        ),
         400,
       );
     }

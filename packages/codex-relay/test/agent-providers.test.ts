@@ -428,6 +428,58 @@ describe("CursorProvider session store", () => {
     await provider.shutdown();
   });
 
+  it("tracks Claude Code hook activity with PascalCase events and session_id transcripts", async () => {
+    const projectsDir = await makeTempDir("claude-hooks-");
+    const projectDir = join(projectsDir, "-tmp-proj");
+    await mkdir(projectDir, { recursive: true });
+    const transcriptPath = join(projectDir, "hooked-c1.jsonl");
+    await writeFile(
+      transcriptPath,
+      `${JSON.stringify({
+        type: "user",
+        uuid: "u1",
+        message: { role: "user", content: [{ type: "text", text: "跑一下测试" }] },
+      })}\n`,
+    );
+
+    const provider = new ClaudeProvider({ projectsDir, watchPollMs: 60_000 });
+    provider.notifyHookEvent({
+      hookEventName: "PostToolUse",
+      nativeThreadId: "hooked-c1",
+      transcriptPath,
+    });
+    expect(provider.isThreadActive("hooked-c1")).toBe(true);
+
+    const listed = await provider.listThreads();
+    expect(listed.find((thread) => thread.id === "claude:hooked-c1")?.state).toBe("running");
+
+    // Hook poke delivers appended lines despite a glacial poll interval.
+    const received: Array<{ role: string; content: string }> = [];
+    const dispose = await provider.watchThread({
+      nativeThreadId: "hooked-c1",
+      emit(message) {
+        received.push(message);
+      },
+    });
+    await appendFile(
+      transcriptPath,
+      `${JSON.stringify({
+        type: "assistant",
+        uuid: "a1",
+        message: { role: "assistant", content: [{ type: "text", text: "测试全绿" }] },
+      })}\n`,
+    );
+    provider.notifyHookEvent({ hookEventName: "PostToolUse", nativeThreadId: "hooked-c1" });
+    await waitUntil(() => received.length === 1);
+    expect(received[0]).toMatchObject({ role: "assistant", content: "测试全绿" });
+
+    provider.notifyHookEvent({ hookEventName: "Stop", nativeThreadId: "hooked-c1" });
+    expect(provider.isThreadActive("hooked-c1")).toBe(false);
+
+    dispose?.();
+    await provider.shutdown();
+  });
+
   it("maps Cursor-visible text, thinking, tools, subagents, and plans", async () => {
     const projectsDir = await makeTempDir("cursor-visible-");
     const transcriptDir = join(projectsDir, "proj", "agent-transcripts", "visible-1");

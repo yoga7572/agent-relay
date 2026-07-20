@@ -4,6 +4,7 @@ import { basename, join } from "node:path";
 import { createInterface } from "node:readline";
 import { ThreadSummarySchema, type ThreadSummary } from "../api-schema.js";
 import { relayDebugLog } from "../debug-log.js";
+import { HookActivityTracker } from "./hook-activity.js";
 import {
   cleanUserMessageText,
   dedupeConsecutiveHistory,
@@ -19,6 +20,7 @@ import {
 import {
   prefixedThreadId,
   type AgentProvider,
+  type ProviderHookEvent,
   type ProviderRunInput,
   type ProviderThreadHistory,
   type ProviderTurnEmit,
@@ -38,6 +40,17 @@ const STREAM_ARGS = [
 ] as const;
 
 const LIST_DEFAULT_LIMIT = 30;
+/** Claude Code hook events (PascalCase) that mean the agent loop is active. */
+const HOOK_RUNNING_EVENTS: ReadonlySet<string> = new Set([
+  "SessionStart",
+  "UserPromptSubmit",
+  "PreToolUse",
+  "PostToolUse",
+  "Notification",
+  "PreCompact",
+  "SubagentStop",
+]);
+const HOOK_IDLE_EVENTS: ReadonlySet<string> = new Set(["Stop", "SessionEnd"]);
 const STARTUP_TIMEOUT_MS = 20_000;
 const WATCH_POLL_MS = 250;
 
@@ -134,6 +147,11 @@ export class ClaudeProvider implements AgentProvider {
   private readonly watchPollMs: number;
   private readonly children = new Map<string, ClaudeChild>();
   private readonly watchDisposers = new Set<() => void>();
+  private readonly hookActivity = new HookActivityTracker({
+    provider: "claude",
+    runningEvents: HOOK_RUNNING_EVENTS,
+    idleEvents: HOOK_IDLE_EVENTS,
+  });
   private nextEphemeralKey = 0;
 
   constructor(options: ClaudeProviderOptions = {}) {
@@ -173,7 +191,7 @@ export class ClaudeProvider implements AgentProvider {
           title,
           createdAt: timestamp,
           updatedAt: timestamp,
-          state: "idle",
+          state: this.hookActivity.isRunning(file.nativeId) ? "running" : "idle",
           cwd: await this.threadCwd(file.path),
           source: "claude-projects",
           messageCount: 0,
@@ -181,6 +199,15 @@ export class ClaudeProvider implements AgentProvider {
       );
     }
     return threads;
+  }
+
+  /** Ingest a Claude Code settings-hook event forwarded by hook-forward.sh. */
+  notifyHookEvent(event: ProviderHookEvent): void {
+    this.hookActivity.notify(event);
+  }
+
+  isThreadActive(nativeThreadId: string): boolean {
+    return this.hookActivity.isRunning(nativeThreadId);
   }
 
   private async threadCwd(path: string): Promise<string | undefined> {
@@ -216,7 +243,11 @@ export class ClaudeProvider implements AgentProvider {
         }
       }
     }
-    return newest?.path;
+    if (newest) {
+      return newest.path;
+    }
+    // Fall back to the transcript path Claude Code reported over hooks.
+    return this.hookActivity.transcriptPath(nativeThreadId);
   }
 
   async watchThread(input: ProviderWatchInput): Promise<(() => void) | undefined> {
@@ -236,6 +267,7 @@ export class ClaudeProvider implements AgentProvider {
         });
       },
     });
+    const unregisterPoke = this.hookActivity.registerPoke(input.nativeThreadId, watcher.poke);
     let stopped = false;
     const dispose = () => {
       if (stopped) {
@@ -243,6 +275,7 @@ export class ClaudeProvider implements AgentProvider {
       }
       stopped = true;
       watcher.dispose();
+      unregisterPoke();
       this.watchDisposers.delete(dispose);
     };
     this.watchDisposers.add(dispose);

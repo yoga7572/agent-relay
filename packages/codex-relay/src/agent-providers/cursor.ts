@@ -5,6 +5,7 @@ import { createInterface } from "node:readline";
 import { ThreadSummarySchema, type ThreadSummary } from "../api-schema.js";
 import { relayDebugLog } from "../debug-log.js";
 import { CursorAcpSession } from "./cursor-acp.js";
+import { HookActivityTracker } from "./hook-activity.js";
 import {
   cleanUserMessageText,
   dedupeConsecutiveHistory,
@@ -29,10 +30,8 @@ import {
 
 const LIST_DEFAULT_LIMIT = 30;
 const WATCH_POLL_MS = 250;
-/** Hook-reported "running" decays after this long without a stop event. */
-const HOOK_ACTIVITY_TTL_MS = 30 * 60 * 1000;
-/** Hook events that mean the IDE agent loop is actively producing output. */
-const HOOK_RUNNING_EVENTS = new Set([
+/** Cursor hook events that mean the IDE agent loop is actively producing output. */
+const HOOK_RUNNING_EVENTS: ReadonlySet<string> = new Set([
   "sessionStart",
   "beforeSubmitPrompt",
   "preToolUse",
@@ -49,7 +48,7 @@ const HOOK_RUNNING_EVENTS = new Set([
   "subagentStart",
   "subagentStop",
 ]);
-const HOOK_IDLE_EVENTS = new Set(["stop", "sessionEnd"]);
+const HOOK_IDLE_EVENTS: ReadonlySet<string> = new Set(["stop", "sessionEnd"]);
 const SYNTHETIC_QUESTION_SKIP =
   "Questions skipped by the user, continue with the information you already have";
 
@@ -143,11 +142,11 @@ export class CursorProvider implements AgentProvider {
   private readonly acpSessions = new Map<string, CursorAcpSession>();
   private readonly legacyRunning = new Map<string, ChildProcess>();
   private readonly watchDisposers = new Set<() => void>();
-  private readonly watchPokes = new Map<string, Set<() => void>>();
-  private readonly hookActivity = new Map<
-    string,
-    { running: boolean; transcriptPath?: string; updatedAt: number }
-  >();
+  private readonly hookActivity = new HookActivityTracker({
+    provider: "cursor",
+    runningEvents: HOOK_RUNNING_EVENTS,
+    idleEvents: HOOK_IDLE_EVENTS,
+  });
   private nextEphemeralKey = 0;
 
   constructor(options: CursorProviderOptions = {}) {
@@ -199,7 +198,7 @@ export class CursorProvider implements AgentProvider {
           title,
           createdAt: timestamp,
           updatedAt: timestamp,
-          state: this.hookRunning(file.nativeId) ? "running" : "idle",
+          state: this.hookActivity.isRunning(file.nativeId) ? "running" : "idle",
           source: file.projectName,
           messageCount: 0,
         }),
@@ -208,29 +207,29 @@ export class CursorProvider implements AgentProvider {
 
     // Hook-known conversations whose transcript lives outside projectsDir
     // (or was created after the scan) still deserve a list entry.
-    for (const [nativeId, activity] of this.hookActivity) {
+    for (const entry of this.hookActivity.entries()) {
       if (threads.length >= limit) {
         break;
       }
-      if (seen.has(nativeId) || !activity.transcriptPath) {
+      if (seen.has(entry.nativeThreadId) || !entry.transcriptPath) {
         continue;
       }
-      const title = await firstUserTitle(activity.transcriptPath, normalizeCursorHistoryLine).catch(
+      const title = await firstUserTitle(entry.transcriptPath, normalizeCursorHistoryLine).catch(
         () => undefined,
       );
       if (!title) {
         continue;
       }
-      seen.add(nativeId);
-      const timestamp = new Date(activity.updatedAt).toISOString();
+      seen.add(entry.nativeThreadId);
+      const timestamp = new Date(entry.updatedAt).toISOString();
       threads.push(
         ThreadSummarySchema.parse({
-          id: prefixedThreadId(this.name, nativeId),
+          id: prefixedThreadId(this.name, entry.nativeThreadId),
           provider: this.name,
           title,
           createdAt: timestamp,
           updatedAt: timestamp,
-          state: this.hookRunning(nativeId) ? "running" : "idle",
+          state: this.hookActivity.isRunning(entry.nativeThreadId) ? "running" : "idle",
           source: "cursor-ide",
           messageCount: 0,
         }),
@@ -239,55 +238,13 @@ export class CursorProvider implements AgentProvider {
     return threads;
   }
 
-  /**
-   * Ingest an editor lifecycle event forwarded from ~/.cursor/hooks.json.
-   * Tracks live-vs-idle per conversation, caches the transcript path the IDE
-   * reports, and pokes any active mirror so appended lines surface immediately
-   * instead of on the next poll tick.
-   */
+  /** Ingest an editor lifecycle event forwarded from ~/.cursor/hooks.json. */
   notifyHookEvent(event: ProviderHookEvent): void {
-    const nativeId = event.nativeThreadId;
-    if (!/^[A-Za-z0-9._-]+$/.test(nativeId)) {
-      return;
-    }
-    const transcriptPath =
-      event.transcriptPath?.startsWith("/") && event.transcriptPath.endsWith(".jsonl")
-        ? event.transcriptPath
-        : undefined;
-    const previous = this.hookActivity.get(nativeId);
-    const running = HOOK_IDLE_EVENTS.has(event.hookEventName)
-      ? false
-      : HOOK_RUNNING_EVENTS.has(event.hookEventName)
-        ? true
-        : (previous?.running ?? false);
-    this.hookActivity.set(nativeId, {
-      running,
-      transcriptPath: transcriptPath ?? previous?.transcriptPath,
-      updatedAt: Date.now(),
-    });
-    for (const poke of this.watchPokes.get(nativeId) ?? []) {
-      poke();
-    }
-    relayDebugLog("agent_provider.cursor.hook_event", {
-      hookEventName: event.hookEventName,
-      nativeThreadId: nativeId,
-      running,
-    });
-  }
-
-  private hookRunning(nativeThreadId: string): boolean {
-    const activity = this.hookActivity.get(nativeThreadId);
-    if (!activity?.running) {
-      return false;
-    }
-    if (Date.now() - activity.updatedAt > HOOK_ACTIVITY_TTL_MS) {
-      return false;
-    }
-    return true;
+    this.hookActivity.notify(event);
   }
 
   isThreadActive(nativeThreadId: string): boolean {
-    return this.hookRunning(nativeThreadId);
+    return this.hookActivity.isRunning(nativeThreadId);
   }
 
   async readThreadHistory(nativeThreadId: string): Promise<ProviderThreadHistory | undefined> {
@@ -325,7 +282,7 @@ export class CursorProvider implements AgentProvider {
     }
     // Fall back to the transcript path the IDE reported over hooks (covers
     // transcripts stored outside the scanned projects layout).
-    return this.hookActivity.get(nativeThreadId)?.transcriptPath;
+    return this.hookActivity.transcriptPath(nativeThreadId);
   }
 
   async watchThread(input: ProviderWatchInput): Promise<(() => void) | undefined> {
@@ -346,9 +303,7 @@ export class CursorProvider implements AgentProvider {
         });
       },
     });
-    const pokes = this.watchPokes.get(input.nativeThreadId) ?? new Set<() => void>();
-    pokes.add(watcher.poke);
-    this.watchPokes.set(input.nativeThreadId, pokes);
+    const unregisterPoke = this.hookActivity.registerPoke(input.nativeThreadId, watcher.poke);
     let stopped = false;
     const dispose = () => {
       if (stopped) {
@@ -356,10 +311,7 @@ export class CursorProvider implements AgentProvider {
       }
       stopped = true;
       watcher.dispose();
-      pokes.delete(watcher.poke);
-      if (pokes.size === 0) {
-        this.watchPokes.delete(input.nativeThreadId);
-      }
+      unregisterPoke();
       this.watchDisposers.delete(dispose);
     };
     this.watchDisposers.add(dispose);
