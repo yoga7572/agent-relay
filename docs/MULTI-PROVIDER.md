@@ -25,7 +25,7 @@ Fork 目标：在 Codex Relay 的既有会话协议上，把 Claude Code 与 Cur
 
 ## 已验证（2026-07-20）
 
-- 273 tests 通过、4 skipped（277 total）；typecheck / oxlint 干净。
+- 276 tests 通过、4 skipped（280 total）；typecheck / oxlint 干净。
 - 真机数据 smoke：本地起 server 后 `/v1/threads` 列出 51 条真实历史（30 claude + 21 cursor），detail 正常回放中文转录。
 - live turn 链路：SSE created→delta→completed 全链在 fake provider 集成测试覆盖；Cursor ACP 有独立协议 fixture 覆盖 initialize/auth/new/prompt/permission/question/plan/todos/task/image/cancel。真实 CLI turn 仍因两个 CLI 未登录（`cursor-agent` Not logged in、`claude` OAuth expired）走到干净错误。
 - Cursor IDE mirror：fixture 实测文件增量 append → 250ms tail → `thread.message.created` SSE；系统标签清洗、重试去重与取消 watcher 均有回归测试。
@@ -34,11 +34,27 @@ Fork 目标：在 Codex Relay 的既有会话协议上，把 Claude Code 与 Cur
 - **Codex 走 自定义网关**：网关 `/v1/responses` 直探 200 + 流式响应正常；`CODEX_RELAY_LIVE_APP_SERVER_TEST=1` 真 app-server turn 测试通过（prompt→SSE→mobile reducer 全链 `relay-live-ok` 回显），即 relay→app-server→自定义网关整链可用，仅剩真机屏幕点验。
 - **共享 socket 模式**：两个独立 app-server client attach 同一 unix socket、共享线程并互收 `thread/started` 通知的 live 测试通过；陈旧 socket 文件（crash 残留）曾导致 ECONNREFUSED + 手动删文件，现已在 relay 内自愈（见下）并带回归测试，毒化 socket 连跑 3 次 live 全绿。
 
+## Cursor Hooks 观察者（2026-07-20 落地）
+
+研究结论「Hooks 观察 + ACP 控制」中的 Hooks 半边已落地：
+
+- **转发链**：`~/.cursor/hooks.json`（已备份原文件，保留 Clawd 条目）注册 `scripts/cursor-hook-forward.sh`，监听 sessionStart / sessionEnd / beforeSubmitPrompt / postToolUse / postToolUseFailure / afterAgentResponse / afterAgentThought / stop。脚本先回 `{}` 再后台 curl，relay 挂了也绝不阻塞 IDE agent loop。
+- **ingest 端点**：`POST /v1/hooks/:provider`，豁免配对鉴权但要求 `x-codex-relay-hook-secret` 与本地 `hook-secret` 文件（0600，随 relay 首启生成）一致；坏 secret 401，未配置 404。
+- **provider 侧**：`CursorProvider.notifyHookEvent` 维护 per-conversation 活跃状态（30min TTL 防 stop 丢失导致卡 running）、缓存 IDE 上报的 transcript 路径（覆盖 projectsDir 扫不到的会话）、并 poke 活跃镜像立即拉增量（不再等 250ms 轮询）。
+- **手机侧**：线程列表/详情把 hook 活跃 overlay 成 `running`（不污染 app-run 生命周期记账）；正在 IDE 里跑的会话打开即挂被动镜像，仅当该线程自己的 app-run 流在挂时才跳过。
+- **实测**：本机 relay debug 日志已见真实 IDE 会话的 postToolUse / afterAgentThought 事件流入；`listThreads` 对真实数据正确标出当前正在跑的会话。
+
 ## 共享 socket 自愈（2026-07-20 修复）
 
 - **症状**：共享 app-server crash / 被 kill 后留下 `~/.codex/app-server-control/app-server-control.sock` 残骸文件，下次 attach 报 ECONNREFUSED，且新 spawn 的 server bind 失败退出，需要人工删文件。
 - **修复**（`app-server.ts`）：attach 失败（说明无人监听）后先 unlink 残留 socket 再 spawn；并且当两个 client 竞速 spawn 时，输掉的子进程退出不再误杀已 attach 成功的健康连接（仅在 socket 非 OPEN 时才当作故障重连）。
 - 回归测试：`test/app-server.test.ts`（stale removal + relay-owned connect）；live 复现验证 3 连绿。
+
+## BYOK 结论（2026-07-20 官方信源核实）
+
+- **IDE**：支持 BYOK（Settings → Models → API Keys；官方支持 OpenAI / Anthropic / Google / Azure / Bedrock）。Cursor 额度耗尽不影响 BYOK——请求直连你的 provider 自付费。Tab 补全永远走 Cursor 自有模型。已知 bug：Azure/Gemini BYOK 会丢 model 字段（官方确认，无 workaround）。
+- **cursor-agent CLI（手机发起 turn 的通道）**：**不支持 BYOK**。官方论坛员工明确答复（2026-01-17，6 月 GLM 帖再次确认）：CLI 只认 Cursor 账号订阅；额度尽只能开 usage-based 或等刷新。Cloud Agents 同样不支持。
+- **对 relay 的影响**：IDE→手机镜像链（hooks + tail）不依赖 CLI 额度；IDE 切 BYOK 继续干活时手机照常实时看。只有手机主动发起的 Cursor turn 吃 CLI 账号额度。
 
 ## Gap（需用户动作 / 后续切片）
 
