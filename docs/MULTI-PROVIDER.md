@@ -62,6 +62,14 @@ Fork 目标：在 Codex Relay 的既有会话协议上，把 Claude Code 与 Cur
 5. 运行中 provider 线程不支持中途 queue 输入（codex 独有能力）。
 6. Cursor IDE → 手机现为实时只读镜像；手机 → 当前已打开的 Cursor Window 不能注入同一条运行中 turn（Cursor 尚无公开 IDE attach/steer API）。手机可控会话走独立 ACP `session/new|load`，UI 后续需明确区分 IDE Mirror 与 Mac Agent。
 
+## 技术债清偿记录（2026-07-20/21 清债波）
+
+- **Claude hooks 观察者**：与 Cursor 同管线（`hook-forward.sh claude`）；注册脚本 `scripts/install-claude-hooks.py` 由 owner 手动执行（settings.json 受守卫保护）。
+- **死代码**：Cursor pre-ACP print 模式（`CURSOR_AGENT_MODE=legacy`）整体移除；CLI 不再打印指向上游 npm 包的 `npx codex-relay@latest` 提示。
+- **协议防漂移**：`protocol/` vendor codex-cli 0.144.5 的 app-server JSON schema，`test/protocol-drift.test.ts` 机器强制"relay 发的每个方法必须存在于 schema"；CLI 升级后跑 `pnpm generate:protocol` 再跑测试即可发现 drift。
+- **服务端拆分**：app.ts 从 9655 行降到 3646 行（-62%），按域拆出 workspace-ops / rollout-history / message-content / http-errors / web-preview / app-server-mapping / thread-store / sse / run-options / request-auth / app-server-runs 十一个模块，`createApp` 签名与行为零变更（280 tests 全程绿）。
+- **移动端流生命周期收口**：ChatScreen 四个散落 ref（closeStreamRef / mirroredProviderThreadIdRef / runStreamThreadIdRef / streamGeneration 的清理组合）合并为单一 `activeStreamRef = {kind: run|mirror, threadId, close}`，挂接/守卫/清理点不再可能漂移。
+
 ## 进程持久化 / tmux
 
 当前 relay **不是 tmux 架构**：服务端是 Node `--bg` 进程，Codex 走 app-server，Claude 走双向 stream-json，Cursor 走 ACP。tmux 不应替代这些结构化协议，否则审批、delta、tool event 会退化成终端字符抓取。后续若需要“relay 重启时当前 turn 也不丢”，tmux 只作为可选进程宿主，外层仍需 pipe/socket sidecar 把结构化事件接回 relay；Mac 登录自启和 crash restart 更适合由系统服务管理器承担。
