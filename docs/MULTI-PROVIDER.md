@@ -70,6 +70,12 @@ Fork 目标：在 Codex Relay 的既有会话协议上，把 Claude Code 与 Cur
 - **服务端拆分**：app.ts 从 9655 行降到 3646 行（-62%），按域拆出 workspace-ops / rollout-history / message-content / http-errors / web-preview / app-server-mapping / thread-store / sse / run-options / request-auth / app-server-runs 十一个模块，`createApp` 签名与行为零变更（280 tests 全程绿）。
 - **移动端流生命周期收口**：ChatScreen 四个散落 ref（closeStreamRef / mirroredProviderThreadIdRef / runStreamThreadIdRef / streamGeneration 的清理组合）合并为单一 `activeStreamRef = {kind: run|mirror, threadId, close}`，挂接/守卫/清理点不再可能漂移。
 
+### 2026-07-21 过夜与收尾
+
+- **B1**：Cursor `afterAgentThought` 缓存已驱动中文 thinking 与 chat 拆分（`39d5a57`）。
+- **B3/B4**：用户可见品牌已统一为 Agent Relay；401/加密失同步已有重新配对 toast（`9ee7c02`, `36e30b6`）。
+- **B5**：fork 分支 CI 已启用 typecheck / lint / Vitest（`b9d6017`）。
+
 ## 进程持久化 / tmux
 
 当前 relay **不是 tmux 架构**：服务端是 Node `--bg` 进程，Codex 走 app-server，Claude 走双向 stream-json，Cursor 走 ACP。tmux 不应替代这些结构化协议，否则审批、delta、tool event 会退化成终端字符抓取。后续若需要“relay 重启时当前 turn 也不丢”，tmux 只作为可选进程宿主，外层仍需 pipe/socket sidecar 把结构化事件接回 relay；Mac 登录自启和 crash restart 更适合由系统服务管理器承担。
