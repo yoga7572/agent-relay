@@ -1,0 +1,386 @@
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+
+import { ClaudeProvider } from "../src/agent-providers/claude.js";
+import { CursorProvider } from "../src/agent-providers/cursor.js";
+import {
+  parsePrefixedThreadId,
+  prefixedThreadId,
+  type AgentProvider,
+  type ProviderRunInput,
+} from "../src/agent-providers/types.js";
+import { createApp } from "../src/app.js";
+
+const cleanups: Array<() => Promise<void>> = [];
+
+afterEach(async () => {
+  while (cleanups.length > 0) {
+    await cleanups.pop()?.();
+  }
+});
+
+async function makeTempDir(prefix: string) {
+  const dir = await mkdtemp(join(tmpdir(), prefix));
+  cleanups.push(() => rm(dir, { force: true, recursive: true }));
+  return dir;
+}
+
+describe("prefixed thread ids", () => {
+  it("round-trips provider thread ids", () => {
+    expect(prefixedThreadId("claude", "abc-123")).toBe("claude:abc-123");
+    expect(parsePrefixedThreadId("claude:abc-123")).toEqual({
+      provider: "claude",
+      nativeId: "abc-123",
+    });
+    expect(parsePrefixedThreadId("cursor:u-1")).toEqual({ provider: "cursor", nativeId: "u-1" });
+  });
+
+  it("rejects non-provider ids", () => {
+    expect(parsePrefixedThreadId("thread-1")).toBeUndefined();
+    expect(parsePrefixedThreadId("0199a-uuid-like")).toBeUndefined();
+    expect(parsePrefixedThreadId("claude:")).toBeUndefined();
+    expect(parsePrefixedThreadId("gemini:x")).toBeUndefined();
+  });
+});
+
+describe("ClaudeProvider session store", () => {
+  it("lists and reads sessions from ~/.claude/projects layout", async () => {
+    const projectsDir = await makeTempDir("claude-projects-");
+    const projectDir = join(projectsDir, "-Users-me-repo");
+    await mkdir(projectDir, { recursive: true });
+    const lines = [
+      JSON.stringify({ type: "file-history-snapshot", messageId: "m0" }),
+      JSON.stringify({
+        type: "user",
+        cwd: "/Users/me/repo",
+        timestamp: "2026-07-20T02:00:00.000Z",
+        message: { role: "user", content: "帮我修一个 bug" },
+      }),
+      JSON.stringify({
+        type: "assistant",
+        timestamp: "2026-07-20T02:00:05.000Z",
+        message: { role: "assistant", content: [{ type: "text", text: "好的，我看看。" }] },
+      }),
+      JSON.stringify({
+        type: "assistant",
+        isSidechain: true,
+        message: { role: "assistant", content: [{ type: "text", text: "subagent noise" }] },
+      }),
+    ];
+    await writeFile(join(projectDir, "6f9d2b1a.jsonl"), `${lines.join("\n")}\n`);
+
+    const provider = new ClaudeProvider({ projectsDir });
+    const threads = await provider.listThreads();
+    expect(threads).toHaveLength(1);
+    expect(threads[0]?.id).toBe("claude:6f9d2b1a");
+    expect(threads[0]?.provider).toBe("claude");
+    expect(threads[0]?.title).toBe("帮我修一个 bug");
+    expect(threads[0]?.cwd).toBe("/Users/me/repo");
+
+    const history = await provider.readThreadHistory("6f9d2b1a");
+    expect(history?.messages).toEqual([
+      {
+        role: "user",
+        content: "帮我修一个 bug",
+        createdAt: "2026-07-20T02:00:00.000Z",
+      },
+      {
+        role: "assistant",
+        content: "好的，我看看。",
+        createdAt: "2026-07-20T02:00:05.000Z",
+      },
+    ]);
+    expect(await provider.readThreadHistory("missing")).toBeUndefined();
+    expect(await provider.readThreadHistory("../escape")).toBeUndefined();
+  });
+});
+
+describe("CursorProvider session store", () => {
+  it("lists and reads agent transcripts, deduping across projects", async () => {
+    const projectsDir = await makeTempDir("cursor-projects-");
+    const olderDir = join(projectsDir, "proj-a", "agent-transcripts", "uuid-1");
+    const newerDir = join(projectsDir, "proj-b", "agent-transcripts", "uuid-1");
+    await mkdir(olderDir, { recursive: true });
+    await mkdir(newerDir, { recursive: true });
+    const transcript = [
+      JSON.stringify({
+        role: "user",
+        message: { content: [{ type: "text", text: "查一下测试为什么挂" }] },
+      }),
+      JSON.stringify({
+        role: "assistant",
+        message: { content: [{ type: "text", text: "看起来是路径问题。" }] },
+      }),
+    ].join("\n");
+    await writeFile(join(olderDir, "uuid-1.jsonl"), transcript);
+    // Ensure a strictly newer mtime for the duplicate copy.
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    await writeFile(join(newerDir, "uuid-1.jsonl"), transcript);
+
+    const provider = new CursorProvider({ projectsDir });
+    const threads = await provider.listThreads();
+    expect(threads).toHaveLength(1);
+    expect(threads[0]?.id).toBe("cursor:uuid-1");
+    expect(threads[0]?.provider).toBe("cursor");
+    expect(threads[0]?.title).toBe("查一下测试为什么挂");
+    expect(threads[0]?.source).toBe("proj-b");
+
+    const history = await provider.readThreadHistory("uuid-1");
+    expect(history?.messages).toEqual([
+      { role: "user", content: "查一下测试为什么挂" },
+      { role: "assistant", content: "看起来是路径问题。" },
+    ]);
+  });
+});
+
+type FakeTurnScript = (input: ProviderRunInput) => void | Promise<void>;
+
+function createFakeProvider(name: "claude" | "cursor", script: FakeTurnScript): AgentProvider & {
+  interrupted: string[];
+} {
+  const interrupted: string[] = [];
+  return {
+    name,
+    interrupted,
+    async listThreads() {
+      return [
+        {
+          id: prefixedThreadId(name, "disk-1"),
+          provider: name,
+          title: `${name} disk thread`,
+          createdAt: "2026-07-20T00:00:00.000Z",
+          updatedAt: "2026-07-20T00:00:00.000Z",
+          state: "idle" as const,
+          messageCount: 0,
+        },
+      ];
+    },
+    async readThreadHistory(nativeThreadId: string) {
+      if (nativeThreadId !== "disk-1") {
+        return undefined;
+      }
+      return {
+        messages: [
+          { role: "user" as const, content: "hello from disk" },
+          { role: "assistant" as const, content: "disk reply" },
+        ],
+      };
+    },
+    async runTurn(input: ProviderRunInput) {
+      await script(input);
+    },
+    async interrupt(nativeThreadId: string) {
+      interrupted.push(nativeThreadId);
+      return true;
+    },
+    async shutdown() {
+      // no-op
+    },
+  };
+}
+
+describe("agent provider app integration", () => {
+  it("merges provider threads into the thread list", async () => {
+    const provider = createFakeProvider("claude", () => undefined);
+    const app = createApp({ agentProviders: [provider] });
+
+    const response = await app.request("/v1/threads");
+    const body = await response.json();
+
+    expect(response.status).toBe(200);
+    const providerThread = body.threads.find((thread: { id: string }) => thread.id === "claude:disk-1");
+    expect(providerThread).toBeDefined();
+    expect(providerThread.provider).toBe("claude");
+  });
+
+  it("serves provider thread detail from persisted history", async () => {
+    const provider = createFakeProvider("claude", () => undefined);
+    const app = createApp({ agentProviders: [provider] });
+
+    const response = await app.request("/v1/threads/claude:disk-1");
+    const body = await response.json();
+
+    expect(response.status).toBe(200);
+    expect(body.thread.provider).toBe("claude");
+    expect(body.messages).toHaveLength(2);
+    expect(body.messages[0].content).toBe("hello from disk");
+    expect(body.messages[1].role).toBe("assistant");
+  });
+
+  it("404s unknown provider threads", async () => {
+    const provider = createFakeProvider("claude", () => undefined);
+    const app = createApp({ agentProviders: [provider] });
+
+    const response = await app.request("/v1/threads/claude:nope");
+    expect(response.status).toBe(404);
+  });
+
+  it("creates a pending provider thread via POST /v1/threads", async () => {
+    const provider = createFakeProvider("cursor", () => undefined);
+    const app = createApp({ agentProviders: [provider] });
+
+    const response = await app.request("/v1/threads", {
+      method: "POST",
+      body: JSON.stringify({ provider: "cursor", title: "Cursor 新会话" }),
+      headers: { "content-type": "application/json" },
+    });
+    const body = await response.json();
+
+    expect(response.status).toBe(201);
+    expect(body.thread.provider).toBe("cursor");
+    expect(body.thread.id.startsWith("cursor:pending-")).toBe(true);
+    expect(body.thread.title).toBe("Cursor 新会话");
+  });
+
+  it("streams a provider turn and swaps in the native thread id", async () => {
+    const provider = createFakeProvider("claude", (input) => {
+      expect(input.nativeThreadId).toBe("");
+      input.emit({ type: "native.id", nativeThreadId: "native-9" });
+      input.emit({ type: "assistant.delta", text: "你好" });
+      input.emit({ type: "assistant.delta", text: "，世界" });
+      input.emit({
+        type: "status.message",
+        role: "tool",
+        kind: "toolActivity",
+        content: "Read",
+        details: { input: "{}" },
+      });
+      input.emit({ type: "turn.completed", result: "你好，世界" });
+    });
+    const app = createApp({ agentProviders: [provider] });
+
+    const created = await app.request("/v1/threads", {
+      method: "POST",
+      body: JSON.stringify({ provider: "claude" }),
+      headers: { "content-type": "application/json" },
+    });
+    const createdBody = await created.json();
+    const pendingId = createdBody.thread.id as string;
+
+    const response = await app.request(`/v1/threads/${pendingId}/runs/stream`, {
+      method: "POST",
+      body: JSON.stringify({ prompt: "打个招呼" }),
+      headers: { "content-type": "application/json" },
+    });
+    const sse = await response.text();
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get("content-type")).toContain("text/event-stream");
+    expect(sse).toContain("thread.message.created");
+    expect(sse).toContain("thread.message.delta");
+    expect(sse).toContain("thread.message.completed");
+    expect(sse).toContain("你好");
+
+    const list = await app.request("/v1/threads");
+    const listBody = await list.json();
+    const ids = listBody.threads.map((thread: { id: string }) => thread.id);
+    expect(ids).toContain("claude:native-9");
+    expect(ids).not.toContain(pendingId);
+
+    const detail = await app.request("/v1/threads/claude:native-9");
+    const detailBody = await detail.json();
+    expect(detailBody.thread.state).toBe("completed");
+    const assistant = detailBody.messages.find(
+      (message: { role: string; content: string }) =>
+        message.role === "assistant" && message.content === "你好，世界",
+    );
+    expect(assistant).toBeDefined();
+  });
+
+  it("routes provider approvals through the shared approvals endpoint", async () => {
+    const decisions: string[] = [];
+    const provider = createFakeProvider("claude", async (input) => {
+      input.emit({ type: "native.id", nativeThreadId: "native-appr" });
+      await new Promise<void>((resolve) => {
+        input.emit({
+          type: "approval.request",
+          approvalId: "claude-req-1",
+          content: "Use tool Bash",
+          details: { approvalId: "claude-req-1", approvalKind: "commandExecution", command: "Bash" },
+          resolve: (decision) => {
+            decisions.push(decision);
+            resolve();
+          },
+        });
+      });
+      input.emit({ type: "turn.completed", result: "done" });
+    });
+    const app = createApp({ agentProviders: [provider] });
+
+    const created = await app.request("/v1/threads", {
+      method: "POST",
+      body: JSON.stringify({ provider: "claude" }),
+      headers: { "content-type": "application/json" },
+    });
+    const pendingId = (await created.json()).thread.id as string;
+
+    const streamPromise = app.request(`/v1/threads/${pendingId}/runs/stream`, {
+      method: "POST",
+      body: JSON.stringify({ prompt: "跑个命令" }),
+      headers: { "content-type": "application/json" },
+    });
+
+    // Wait for the approval to become pending, then resolve it.
+    let resolved = false;
+    for (let attempt = 0; attempt < 50 && !resolved; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      const approvalResponse = await app.request("/v1/approvals/claude-req-1", {
+        method: "POST",
+        body: JSON.stringify({ decision: "approve" }),
+        headers: { "content-type": "application/json" },
+      });
+      resolved = approvalResponse.status === 200;
+    }
+    expect(resolved).toBe(true);
+
+    const streamResponse = await streamPromise;
+    const sse = await streamResponse.text();
+    expect(decisions).toEqual(["approve"]);
+    expect(sse).toContain("approvalRequest");
+    expect(sse).toContain("thread.message.completed");
+  });
+
+  it("interrupts a provider thread", async () => {
+    const provider = createFakeProvider("cursor", () => undefined);
+    const app = createApp({ agentProviders: [provider] });
+
+    // Materialize the disk thread in relay memory first.
+    await app.request("/v1/threads/cursor:disk-1");
+    const response = await app.request("/v1/threads/cursor:disk-1/runs/interrupt", {
+      method: "POST",
+      body: JSON.stringify({}),
+      headers: { "content-type": "application/json" },
+    });
+    const body = await response.json();
+
+    expect(response.status).toBe(200);
+    expect(body.thread.state).toBe("completed");
+    expect(provider.interrupted).toEqual(["disk-1"]);
+  });
+
+  it("reports provider turn failures as thread errors", async () => {
+    const provider = createFakeProvider("claude", (input) => {
+      input.emit({ type: "turn.failed", error: "claude exploded" });
+    });
+    const app = createApp({ agentProviders: [provider] });
+
+    const created = await app.request("/v1/threads", {
+      method: "POST",
+      body: JSON.stringify({ provider: "claude" }),
+      headers: { "content-type": "application/json" },
+    });
+    const pendingId = (await created.json()).thread.id as string;
+
+    const response = await app.request(`/v1/threads/${pendingId}/runs/stream`, {
+      method: "POST",
+      body: JSON.stringify({ prompt: "会失败的任务" }),
+      headers: { "content-type": "application/json" },
+    });
+    const sse = await response.text();
+
+    expect(sse).toContain("thread.error");
+    expect(sse).toContain("claude exploded");
+  });
+});

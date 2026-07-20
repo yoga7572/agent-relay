@@ -165,6 +165,14 @@ import {
   TailscaleServeInvalidUrlError,
 } from "./tailscale-serve.js";
 import { resolveWorkspaceTerminalShell } from "./workspace-terminal-shell.js";
+import { ClaudeProvider } from "./agent-providers/claude.js";
+import { CursorProvider } from "./agent-providers/cursor.js";
+import {
+  parsePrefixedThreadId,
+  prefixedThreadId,
+  type AgentProvider,
+  type ExternalAgentProviderName,
+} from "./agent-providers/types.js";
 
 const defaultWorkspacePath = process.cwd();
 const defaultCodexModel = "gpt-5.5";
@@ -184,6 +192,7 @@ const collaborationModeTemplates = Object.fromEntries(
 const defaultWebPreviewPorts = [3000, 3001, 5173, 4173, 8080, 19006];
 
 type AppOptions = {
+  agentProviders?: AgentProvider[];
   appServer?: CodexAppServerClient | null;
   codex?: CodexClient;
   pairing?: PairingOptions;
@@ -239,7 +248,7 @@ const AppServerThreadGoalPayloadSchema = z.object({
 });
 
 type PendingApproval = {
-  appServer: CodexAppServerClient;
+  appServer?: CodexAppServerClient;
   kind:
     | "commandExecution"
     | "fileChange"
@@ -250,6 +259,8 @@ type PendingApproval = {
   method: string;
   questions?: PendingInputRequestQuestion[];
   requestId: number;
+  /** Set for external agent-provider approvals (claude/cursor) instead of appServer. */
+  resolveExternal?: (decision: "approve" | "deny") => void;
   threadId: string;
   turnId?: string;
 };
@@ -315,6 +326,10 @@ export function createApp(options: AppOptions = {}) {
         : new CodexAppServerClient()
       : options.appServer;
   const codex = options.codex ?? createCodexClient();
+  const defaultAgentProviders = process.env.VITEST ? [] : [new ClaudeProvider(), new CursorProvider()];
+  const agentProviders = new Map<ExternalAgentProviderName, AgentProvider>(
+    (options.agentProviders ?? defaultAgentProviders).map((provider) => [provider.name, provider]),
+  );
   const preferences = options.preferences ?? createMemoryRuntimePreferencesStore();
   const workspacePath = resolve(
     options.workspacePath ?? process.env.CODEX_RELAY_WORKSPACE_PATH ?? defaultWorkspacePath,
@@ -377,6 +392,317 @@ export function createApp(options: AppOptions = {}) {
         appServerHistoryLoadsByThreadId.delete(threadId);
       });
     appServerHistoryLoadsByThreadId.set(threadId, load);
+  };
+
+  // ── External agent providers (claude / cursor) ────────────────────────────
+  // Provider threads live behind prefixed ids ("claude:<uuid>") and reuse the
+  // exact SSE + chat-message contract the mobile app already renders for
+  // Codex, so the app needs no per-provider protocol knowledge.
+
+  const providerHistoryMessages = (
+    threadId: string,
+    history: { messages: Array<{ role: "user" | "assistant"; content: string; createdAt?: string }> },
+  ): ChatMessage[] => {
+    const fallbackTimestamp = new Date().toISOString();
+    return history.messages.map((entry, index) =>
+      ChatMessageSchema.parse({
+        id: `${threadId}-history-${index}`,
+        threadId,
+        role: entry.role,
+        kind: "chat",
+        content: entry.content,
+        createdAt: entry.createdAt ?? fallbackTimestamp,
+        state: "completed",
+      }),
+    );
+  };
+
+  const listExternalProviderThreads = async (): Promise<ThreadMetadata[]> => {
+    const discovered = (
+      await Promise.all(
+        [...agentProviders.values()].map(async (provider) => {
+          try {
+            return await provider.listThreads();
+          } catch (error) {
+            relayDebugLog("agent_provider.list_failed", {
+              provider: provider.name,
+              error: errorMessage(error),
+            });
+            return [];
+          }
+        }),
+      )
+    ).flat();
+    const byId = new Map(discovered.map((thread) => [thread.id, thread]));
+    // Live in-memory records win over disk scans (fresher state, pending ids).
+    for (const [id, record] of threads) {
+      if (parsePrefixedThreadId(id)) {
+        byId.set(id, record);
+      }
+    }
+    return [...byId.values()].sort(
+      (a, b) => Date.parse(b.updatedAt ?? "") - Date.parse(a.updatedAt ?? ""),
+    );
+  };
+
+  const readExternalProviderThread = async (
+    threadId: string,
+  ): Promise<{ thread: ThreadMetadata; messages: ChatMessage[] } | undefined> => {
+    const parsedId = parsePrefixedThreadId(threadId);
+    if (!parsedId) {
+      return undefined;
+    }
+    const provider = agentProviders.get(parsedId.provider);
+    if (!provider) {
+      return undefined;
+    }
+    const known = threads.get(threadId);
+    const cachedMessages = messagesByThreadId.get(threadId) ?? [];
+    let history: { messages: Array<{ role: "user" | "assistant"; content: string; createdAt?: string }> } | undefined;
+    try {
+      history = await provider.readThreadHistory(parsedId.nativeId);
+    } catch (error) {
+      relayDebugLog("agent_provider.read_failed", {
+        provider: provider.name,
+        threadId,
+        error: errorMessage(error),
+      });
+    }
+    if (!history && !known) {
+      return undefined;
+    }
+    const historyMessages = history ? providerHistoryMessages(threadId, history) : [];
+    // While a live turn is streaming, the in-memory transcript is the source
+    // of truth; persisted history wins once it has caught up.
+    const messages =
+      known?.state === "running" || cachedMessages.length > historyMessages.length
+        ? cachedMessages
+        : historyMessages;
+    const firstUserMessage = messages.find((message) => message.role === "user");
+    const thread =
+      known ??
+      ThreadSummarySchema.parse({
+        id: threadId,
+        provider: parsedId.provider,
+        title: titleFromPrompt(firstUserMessage?.content) ?? `${parsedId.provider} thread`,
+        createdAt: messages[0]?.createdAt ?? new Date().toISOString(),
+        updatedAt: messages.at(-1)?.createdAt ?? new Date().toISOString(),
+        state: "idle",
+        messageCount: messages.length,
+      });
+    threads.set(threadId, { ...thread, messageCount: messages.length });
+    messagesByThreadId.set(threadId, messages);
+    return { thread: threads.get(threadId)!, messages };
+  };
+
+  const replaceExternalProviderThreadId = (previousId: string, nextId: string): string => {
+    if (previousId === nextId || threads.has(nextId)) {
+      return threads.has(nextId) ? nextId : previousId;
+    }
+    const record = threads.get(previousId);
+    if (!record) {
+      return previousId;
+    }
+    threads.delete(previousId);
+    threads.set(nextId, { ...record, id: nextId });
+    const messages = (messagesByThreadId.get(previousId) ?? []).map((message) => ({
+      ...message,
+      threadId: nextId,
+    }));
+    messagesByThreadId.delete(previousId);
+    messagesByThreadId.set(nextId, messages);
+    return nextId;
+  };
+
+  const runExternalProviderPromptStreamed = async (input: {
+    controller: ReadableStreamDefaultController<Uint8Array>;
+    encoder: TextEncoder;
+    prompt: string;
+    provider: AgentProvider;
+    nativeThreadId: string;
+    secureSession?: SecureSessionHandle;
+    threadId: string;
+    model?: string;
+    workspacePath: string;
+  }): Promise<void> => {
+    let activeThreadId = input.threadId;
+    let assistantMessage: ChatMessage | undefined;
+    try {
+      const userMessage = appendMessage(messagesByThreadId, activeThreadId, {
+        role: "user",
+        content: input.prompt,
+      });
+      let threadSummary = updateThread(threads, messagesByThreadId, activeThreadId, {
+        state: "running",
+        lastPrompt: input.prompt,
+        lastError: undefined,
+        title: maybeReplaceDefaultTitle(threads.get(activeThreadId)?.title, input.prompt),
+      });
+      sendSse(input.controller, input.encoder, input.secureSession, {
+        type: "thread.message.created",
+        thread: threadSummary,
+        message: userMessage,
+      });
+      sendSse(input.controller, input.encoder, input.secureSession, {
+        type: "thread.state.changed",
+        thread: threadSummary,
+      });
+      assistantMessage = appendMessage(messagesByThreadId, activeThreadId, {
+        role: "assistant",
+        content: "",
+        state: "streaming",
+      });
+      sendSse(input.controller, input.encoder, input.secureSession, {
+        type: "thread.message.created",
+        thread: threadSummary,
+        message: assistantMessage,
+      });
+
+      let failure: string | undefined;
+      let finalResult = "";
+      await input.provider.runTurn({
+        nativeThreadId: input.nativeThreadId,
+        prompt: input.prompt,
+        workspacePath: input.workspacePath,
+        model: input.model,
+        emit: (event) => {
+          switch (event.type) {
+            case "native.id": {
+              activeThreadId = replaceExternalProviderThreadId(
+                activeThreadId,
+                prefixedThreadId(input.provider.name, event.nativeThreadId),
+              );
+              return;
+            }
+            case "assistant.delta": {
+              if (!assistantMessage) {
+                return;
+              }
+              const patch = appendMessageDelta(
+                messagesByThreadId,
+                activeThreadId,
+                assistantMessage.id,
+                event.text,
+              );
+              assistantMessage = patch.message;
+              if (patch.delta) {
+                sendSse(input.controller, input.encoder, input.secureSession, {
+                  type: "thread.message.delta",
+                  threadId: activeThreadId,
+                  messageId: assistantMessage.id,
+                  delta: patch.delta,
+                });
+              }
+              return;
+            }
+            case "reasoning.delta": {
+              // v1 gap: thinking deltas are not rendered as dedicated messages.
+              return;
+            }
+            case "status.message": {
+              const statusMessage = appendMessage(messagesByThreadId, activeThreadId, {
+                role: event.role,
+                kind: (event.kind ?? "toolActivity") as ChatMessage["kind"],
+                content: event.content,
+                details: event.details,
+                state: "completed",
+              });
+              threadSummary = updateThread(threads, messagesByThreadId, activeThreadId, {
+                state: "running",
+              });
+              sendSse(input.controller, input.encoder, input.secureSession, {
+                type: "thread.message.created",
+                thread: threadSummary,
+                message: statusMessage,
+              });
+              return;
+            }
+            case "approval.request": {
+              const approvalMessage = appendMessage(messagesByThreadId, activeThreadId, {
+                role: "status",
+                kind: "approvalRequest",
+                content: event.content,
+                details: event.details,
+                state: "completed",
+              });
+              pendingApprovals.set(event.approvalId, {
+                kind: "commandExecution",
+                messageId: approvalMessage.id,
+                method: `agentProvider/${input.provider.name}`,
+                requestId: -1,
+                resolveExternal: event.resolve,
+                threadId: activeThreadId,
+              });
+              threadSummary = updateThread(threads, messagesByThreadId, activeThreadId, {
+                state: "running",
+              });
+              sendSse(input.controller, input.encoder, input.secureSession, {
+                type: "thread.message.created",
+                thread: threadSummary,
+                message: approvalMessage,
+              });
+              return;
+            }
+            case "turn.completed": {
+              finalResult = event.result;
+              return;
+            }
+            case "turn.failed": {
+              failure = event.error;
+              return;
+            }
+          }
+        },
+      });
+
+      if (failure) {
+        throw new Error(failure);
+      }
+
+      if (assistantMessage) {
+        assistantMessage = updateMessage(messagesByThreadId, activeThreadId, assistantMessage.id, {
+          ...(assistantMessage.content ? {} : { content: finalResult }),
+          state: "completed",
+        });
+      }
+      threadSummary = updateThread(threads, messagesByThreadId, activeThreadId, {
+        state: "completed",
+        lastResult: assistantMessage?.content || finalResult,
+        lastError: undefined,
+      });
+      if (assistantMessage) {
+        sendSse(input.controller, input.encoder, input.secureSession, {
+          type: "thread.message.completed",
+          thread: threadSummary,
+          message: assistantMessage,
+        });
+      }
+      sendSse(input.controller, input.encoder, input.secureSession, {
+        type: "thread.state.changed",
+        thread: threadSummary,
+      });
+    } catch (error) {
+      const threadSummary = updateThread(threads, messagesByThreadId, activeThreadId, {
+        state: "failed",
+        lastError: errorMessage(error),
+      });
+      const errorBody = apiError(
+        `${input.provider.name}_run_failed`,
+        threadSummary.lastError ?? `${input.provider.name} run failed.`,
+      );
+      appendMessage(messagesByThreadId, activeThreadId, {
+        role: "error",
+        content: errorBody.error.message,
+        state: "failed",
+      });
+      sendSse(input.controller, input.encoder, input.secureSession, {
+        type: "thread.error",
+        thread: threadSummary,
+        error: errorBody.error,
+      });
+    } finally {
+      closeSseController(input.controller);
+    }
   };
 
   app.use("*", cors());
@@ -1631,11 +1957,15 @@ export function createApp(options: AppOptions = {}) {
   });
 
   app.get(apiPaths.threads, async (c) => {
+    const providerThreads = await listExternalProviderThreads();
     if (appServer) {
       try {
         const appServerThreads = await appServer.listThreads();
         const response: ListThreadsResponse = ListThreadsResponseSchema.parse({
-          threads: appServerThreads.map((thread) => rememberAppServerThread(threads, thread)),
+          threads: [
+            ...appServerThreads.map((thread) => rememberAppServerThread(threads, thread)),
+            ...providerThreads,
+          ],
           source: "app-server",
         });
         return secureJson(c, options.pairing, secureSessionsByTokenHash, response);
@@ -1645,7 +1975,10 @@ export function createApp(options: AppOptions = {}) {
     }
 
     const response: ListThreadsResponse = ListThreadsResponseSchema.parse({
-      threads: sortedThreads(threads),
+      threads: [
+        ...sortedThreads(threads).filter((thread) => !parsePrefixedThreadId(thread.id)),
+        ...providerThreads,
+      ],
       source: "memory",
     });
 
@@ -1654,6 +1987,21 @@ export function createApp(options: AppOptions = {}) {
 
   app.delete("/v1/threads/:threadId", async (c) => {
     const threadId = c.req.param("threadId");
+    if (parsePrefixedThreadId(threadId)) {
+      // Provider transcripts stay on disk (relay does not own them); archiving
+      // only clears the relay-side record so the list hides pending duplicates.
+      threads.delete(threadId);
+      messagesByThreadId.delete(threadId);
+      const response: ArchiveThreadResponse = ArchiveThreadResponseSchema.parse({
+        archivedThreadId: threadId,
+        threads: [
+          ...sortedThreads(threads).filter((thread) => !parsePrefixedThreadId(thread.id)),
+          ...(await listExternalProviderThreads()).filter((thread) => thread.id !== threadId),
+        ],
+        source: "memory",
+      });
+      return secureJson(c, options.pairing, secureSessionsByTokenHash, response);
+    }
     if (appServer) {
       try {
         await appServer.archiveThread({ threadId });
@@ -1712,6 +2060,34 @@ export function createApp(options: AppOptions = {}) {
     relayDebugLog("thread.detail.requested", {
       threadId,
     });
+    if (parsePrefixedThreadId(threadId)) {
+      const providerThread = await readExternalProviderThread(threadId);
+      if (!providerThread) {
+        return secureJson(
+          c,
+          options.pairing,
+          secureSessionsByTokenHash,
+          apiError("not_found", `Thread ${threadId} is not known to this server.`),
+          404,
+        );
+      }
+      relayDebugLog("thread.detail.responded", {
+        durationMs: Date.now() - detailStartedAt,
+        messageCount: providerThread.messages.length,
+        state: providerThread.thread.state,
+        threadId,
+      });
+      return secureJson(
+        c,
+        options.pairing,
+        secureSessionsByTokenHash,
+        threadDetailResponse({
+          thread: providerThread.thread,
+          messages: providerThread.messages,
+          pendingInputRequests: pendingInputRequestsForThread(pendingApprovals, threadId),
+        }),
+      );
+    }
     const knownThread = threads.get(threadId);
     const wasKnownRunning =
       knownThread?.state === "running" || activeAppServerTurnIdsByThreadId.has(threadId);
@@ -2206,6 +2582,42 @@ export function createApp(options: AppOptions = {}) {
       );
     }
 
+    if (parsed.data.provider && parsed.data.provider !== "codex") {
+      const provider = agentProviders.get(parsed.data.provider);
+      if (!provider) {
+        return secureJson(
+          c,
+          options.pairing,
+          secureSessionsByTokenHash,
+          apiError("unsupported", `Provider ${parsed.data.provider} is not available.`),
+          400,
+        );
+      }
+      const now = new Date().toISOString();
+      const pendingThreadId = prefixedThreadId(provider.name, `pending-${randomUUID()}`);
+      const metadata = ThreadSummarySchema.parse({
+        id: pendingThreadId,
+        provider: provider.name,
+        title:
+          parsed.data.title ??
+          titleFromPrompt(parsed.data.prompt) ??
+          `New ${provider.name} thread`,
+        createdAt: now,
+        updatedAt: now,
+        state: "idle",
+        cwd: selectedWorkspacePath.path,
+        model: parsed.data.model,
+        messageCount: 0,
+      });
+      threads.set(pendingThreadId, metadata);
+      messagesByThreadId.set(pendingThreadId, []);
+      const response: CreateThreadResponse = {
+        thread: metadata,
+        messages: [],
+      };
+      return secureJson(c, options.pairing, secureSessionsByTokenHash, response, 201);
+    }
+
     const hasRequestRuntimeOptions = hasExplicitRunOptions(parsed.data);
     const runOptions =
       parsed.data.prompt || hasRequestRuntimeOptions
@@ -2510,6 +2922,41 @@ export function createApp(options: AppOptions = {}) {
 
   app.post("/v1/threads/:threadId/runs/interrupt", async (c) => {
     const threadId = c.req.param("threadId");
+    const providerParsedId = parsePrefixedThreadId(threadId);
+    if (providerParsedId) {
+      const provider = agentProviders.get(providerParsedId.provider);
+      const interrupted = provider ? await provider.interrupt(providerParsedId.nativeId) : false;
+      const record = threads.get(threadId);
+      if (!record) {
+        return secureJson(
+          c,
+          options.pairing,
+          secureSessionsByTokenHash,
+          apiError("not_found", `Thread ${threadId} is not known to this server.`),
+          404,
+        );
+      }
+      if (!interrupted) {
+        return secureJson(
+          c,
+          options.pairing,
+          secureSessionsByTokenHash,
+          apiError("no_active_turn", `Thread ${threadId} does not have an active turn.`),
+          409,
+        );
+      }
+      const thread = updateThread(threads, messagesByThreadId, threadId, {
+        state: "completed",
+        lastError: undefined,
+      });
+      return secureJson(
+        c,
+        options.pairing,
+        secureSessionsByTokenHash,
+        InterruptThreadRunResponseSchema.parse({ thread }),
+        200,
+      );
+    }
     const knownThread = await ensureKnownThread({
       appServer,
       threadId,
@@ -2597,6 +3044,89 @@ export function createApp(options: AppOptions = {}) {
 
   app.post("/v1/threads/:threadId/runs/stream", async (c) => {
     const threadId = c.req.param("threadId");
+    const providerParsedId = parsePrefixedThreadId(threadId);
+    if (providerParsedId) {
+      const provider = agentProviders.get(providerParsedId.provider);
+      if (!provider) {
+        return secureJson(
+          c,
+          options.pairing,
+          secureSessionsByTokenHash,
+          apiError("unsupported", `Provider ${providerParsedId.provider} is not available.`),
+          400,
+        );
+      }
+      const providerThread =
+        threads.get(threadId) ?? (await readExternalProviderThread(threadId))?.thread;
+      if (!providerThread) {
+        return secureJson(
+          c,
+          options.pairing,
+          secureSessionsByTokenHash,
+          apiError("not_found", `Thread ${threadId} is not known to this server.`),
+          404,
+        );
+      }
+      const parsedRequest = await parseRequestJson(
+        c,
+        options.pairing,
+        secureSessionsByTokenHash,
+        StreamThreadRunRequestSchema,
+      );
+      if (!parsedRequest.success) {
+        return secureJson(
+          c,
+          options.pairing,
+          secureSessionsByTokenHash,
+          validationError(parsedRequest.error),
+          400,
+        );
+      }
+      const prompt = parsedRequest.data.prompt;
+      if (!prompt) {
+        return secureJson(
+          c,
+          options.pairing,
+          secureSessionsByTokenHash,
+          apiError("unsupported", "Attaching to a running provider thread requires a prompt."),
+          409,
+        );
+      }
+      const nativeThreadId = providerParsedId.nativeId.startsWith("pending-")
+        ? ""
+        : providerParsedId.nativeId;
+      const encoder = new TextEncoder();
+      const secureSession = getSecureSessionForRequest(
+        c,
+        options.pairing,
+        secureSessionsByTokenHash,
+      );
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          activeStreamControllers.add(controller);
+          void runExternalProviderPromptStreamed({
+            controller,
+            encoder,
+            prompt,
+            provider,
+            nativeThreadId,
+            secureSession,
+            threadId,
+            model: parsedRequest.data.model ?? providerThread.model,
+            workspacePath: providerThread.cwd ?? workspacePath,
+          }).finally(() => {
+            activeStreamControllers.delete(controller);
+          });
+        },
+      });
+      return new Response(stream, {
+        headers: {
+          "cache-control": "no-cache, no-transform",
+          connection: "keep-alive",
+          "content-type": "text/event-stream; charset=utf-8",
+        },
+      });
+    }
     const knownThread = await ensureKnownThread({
       appServer,
       threadId,
@@ -7582,6 +8112,15 @@ async function resolveAppServerRequest(
   decision: "approve" | "approve-for-session" | "deny" | "cancel",
   answers: string[],
 ) {
+  if (pending.resolveExternal) {
+    pending.resolveExternal(
+      decision === "approve" || decision === "approve-for-session" ? "approve" : "deny",
+    );
+    return;
+  }
+  if (!pending.appServer) {
+    throw new Error("Approval request has no backing app-server client.");
+  }
   switch (pending.kind) {
     case "commandExecution":
       await pending.appServer.respondToRequest(pending.requestId, {

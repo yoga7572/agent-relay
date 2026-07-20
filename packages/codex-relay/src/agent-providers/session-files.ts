@@ -1,0 +1,152 @@
+import { createReadStream } from "node:fs";
+import { readdir, stat } from "node:fs/promises";
+import { join } from "node:path";
+import { createInterface } from "node:readline";
+
+/**
+ * Shared helpers for scanning provider-local jsonl session stores
+ * (~/.claude/projects, ~/.cursor/projects). Ported from the proven
+ * AgentOS bridge sessionsource implementation.
+ */
+
+export type NormalizedHistoryEntry = {
+  role: "user" | "assistant";
+  content: string;
+  createdAt?: string;
+};
+
+export type JsonlLineNormalizer = (line: string) => NormalizedHistoryEntry | undefined;
+
+const TITLE_SCAN_MAX_LINES = 40;
+
+export function textFromContentBlocks(content: unknown): string {
+  if (typeof content === "string") {
+    return content;
+  }
+  if (!Array.isArray(content)) {
+    return "";
+  }
+  const parts: string[] = [];
+  for (const block of content) {
+    if (!block || typeof block !== "object") {
+      continue;
+    }
+    const record = block as Record<string, unknown>;
+    if (
+      (record.type === "text" || record.type === "input_text" || record.type === "output_text") &&
+      typeof record.text === "string"
+    ) {
+      parts.push(record.text);
+    }
+  }
+  return parts.join("");
+}
+
+export function parseJsonLine(line: string): Record<string, unknown> | undefined {
+  const trimmed = line.trim();
+  if (!trimmed) {
+    return undefined;
+  }
+  try {
+    const parsed = JSON.parse(trimmed) as unknown;
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export async function readNormalizedHistory(
+  path: string,
+  normalize: JsonlLineNormalizer,
+): Promise<NormalizedHistoryEntry[]> {
+  const entries: NormalizedHistoryEntry[] = [];
+  const stream = createReadStream(path, { encoding: "utf8" });
+  const lines = createInterface({ input: stream, crlfDelay: Number.POSITIVE_INFINITY });
+  try {
+    for await (const line of lines) {
+      const entry = normalize(line);
+      if (entry) {
+        entries.push(entry);
+      }
+    }
+  } finally {
+    lines.close();
+    stream.destroy();
+  }
+  return entries;
+}
+
+export async function firstUserTitle(
+  path: string,
+  normalize: JsonlLineNormalizer,
+): Promise<string | undefined> {
+  const stream = createReadStream(path, { encoding: "utf8" });
+  const lines = createInterface({ input: stream, crlfDelay: Number.POSITIVE_INFINITY });
+  let scanned = 0;
+  try {
+    for await (const line of lines) {
+      scanned += 1;
+      const entry = normalize(line);
+      if (entry?.role === "user" && entry.content.trim()) {
+        return entry.content.trim().replace(/\s+/g, " ").slice(0, 80);
+      }
+      if (scanned >= TITLE_SCAN_MAX_LINES) {
+        return undefined;
+      }
+    }
+  } finally {
+    lines.close();
+    stream.destroy();
+  }
+  return undefined;
+}
+
+export type SessionFileEntry = {
+  path: string;
+  /** File stem (uuid) used as the native thread id. */
+  nativeId: string;
+  mtimeMs: number;
+  sizeBytes: number;
+};
+
+export async function listJsonlFiles(directory: string): Promise<SessionFileEntry[]> {
+  let names: string[];
+  try {
+    names = await readdir(directory);
+  } catch {
+    return [];
+  }
+  const entries: SessionFileEntry[] = [];
+  for (const name of names) {
+    if (!name.endsWith(".jsonl")) {
+      continue;
+    }
+    const path = join(directory, name);
+    try {
+      const info = await stat(path);
+      if (!info.isFile()) {
+        continue;
+      }
+      entries.push({
+        path,
+        nativeId: name.slice(0, -".jsonl".length),
+        mtimeMs: info.mtimeMs,
+        sizeBytes: info.size,
+      });
+    } catch {
+      // File disappeared mid-scan; skip it.
+    }
+  }
+  return entries;
+}
+
+export async function listSubdirectories(directory: string): Promise<string[]> {
+  try {
+    const entries = await readdir(directory, { withFileTypes: true });
+    return entries.filter((entry) => entry.isDirectory()).map((entry) => entry.name);
+  } catch {
+    return [];
+  }
+}

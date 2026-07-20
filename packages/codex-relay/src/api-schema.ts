@@ -302,8 +302,11 @@ export const ChatMessageSchema = z.object({
   state: ChatMessageStateSchema.optional(),
 });
 
+export const AgentProviderNameSchema = z.enum(["codex", "claude", "cursor"]);
+
 export const ThreadSummarySchema = z.object({
   id: z.string().min(1),
+  provider: AgentProviderNameSchema.optional(),
   title: z.string().min(1),
   createdAt: IsoDateTimeSchema,
   updatedAt: IsoDateTimeSchema,
@@ -564,6 +567,7 @@ export const ErrorResponseSchema = z.object({
 export const CreateThreadRequestSchema = z
   .object({
     prompt: z.string().trim().min(1).optional(),
+    provider: AgentProviderNameSchema.optional(),
     title: z.string().trim().min(1).max(120).optional(),
     workspacePath: z.string().trim().min(1).optional(),
   })
@@ -792,6 +796,7 @@ export type PromptAttachment = z.infer<typeof PromptAttachmentSchema>;
 export type PendingInputRequest = z.infer<typeof PendingInputRequestSchema>;
 export type PendingInputRequestQuestion = z.infer<typeof PendingInputRequestQuestionSchema>;
 export type PendingInputRequestOption = z.infer<typeof PendingInputRequestOptionSchema>;
+export type AgentProviderName = z.infer<typeof AgentProviderNameSchema>;
 export type ChatMessage = z.infer<typeof ChatMessageSchema>;
 export type ThreadSummary = z.infer<typeof ThreadSummarySchema>;
 export type StatusResponse = z.infer<typeof StatusResponseSchema>;
