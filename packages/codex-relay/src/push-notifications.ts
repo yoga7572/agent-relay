@@ -12,7 +12,7 @@ export type RelayPushNotification = {
     threadId: string;
     turnId?: string;
   };
-  title: "Codex Relay";
+  title: "Agent Relay";
   to: string;
 };
 
@@ -129,7 +129,7 @@ function notificationForEvent(
       threadId: event.threadId,
       ...(event.turnId ? { turnId: event.turnId } : {}),
     },
-    title: "Codex Relay",
+    title: "Agent Relay",
     to: expoPushToken,
   };
 }

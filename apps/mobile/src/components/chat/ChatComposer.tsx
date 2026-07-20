@@ -1024,7 +1024,7 @@ export const ChatComposer = memo(function ChatComposer({
           ref={inputRef}
           placeholder={
             !isInputEditable
-              ? (disabledPlaceholder ?? "Connect to the Codex Relay server first")
+              ? (disabledPlaceholder ?? "Connect to the Agent Relay server first")
               : isPlanMode
                 ? PLAN_COMPOSER_PLACEHOLDER
                 : DEFAULT_COMPOSER_PLACEHOLDER

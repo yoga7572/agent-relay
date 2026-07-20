@@ -283,7 +283,7 @@ async function pairWithApproval(
     },
     body: JSON.stringify({
       clientSessionId: getClientSessionId(),
-      clientName: "Codex Relay mobile",
+      clientName: "Agent Relay mobile",
       secure: {
         clientEphemeralPublicKey: securePairing.clientEphemeralPublicKey,
         clientNonce: securePairing.clientNonce,
@@ -297,7 +297,7 @@ async function pairWithApproval(
 
   if (!response.ok) {
     throw new Error(
-      errorMessage(responsePayload, `Codex Relay server returned ${response.status}`),
+      errorMessage(responsePayload, `Agent Relay server returned ${response.status}`),
     );
   }
 
@@ -333,7 +333,7 @@ async function waitForPairingApproval(serverUrl: string, approvalCode: string) {
     }
     if (!response.ok) {
       throw new Error(
-        errorMessage(responsePayload, `Codex Relay server returned ${response.status}`),
+        errorMessage(responsePayload, `Agent Relay server returned ${response.status}`),
       );
     }
     return PairResponseSchema.parse(responsePayload);
@@ -440,7 +440,7 @@ export async function refreshSession() {
       clearInvalidClientSession(response.status);
     }
     throw new Error(
-      errorMessage(responsePayload, `Codex Relay server returned ${response.status}`),
+      errorMessage(responsePayload, `Agent Relay server returned ${response.status}`),
     );
   }
 
@@ -479,10 +479,10 @@ function parsePairingQrPayload(payload: unknown): PairingQrPayload {
   try {
     parsed = new URL(payload.trim());
   } catch {
-    throw new PairingQrPayloadError("Scan the pairing QR from the Codex Relay server.");
+    throw new PairingQrPayloadError("Scan the pairing QR from the Agent Relay server.");
   }
   if (parsed.protocol !== "codex-relay:" || parsed.hostname !== "pair") {
-    throw new PairingQrPayloadError("Scan the pairing QR from the Codex Relay server.");
+    throw new PairingQrPayloadError("Scan the pairing QR from the Agent Relay server.");
   }
 
   const serverUrl = parsed.searchParams.get("serverUrl");
@@ -815,7 +815,7 @@ export function streamWorkspaceTerminalOutput(
           try {
             payload = decryptResponsePayload(JSON.parse(text));
           } catch {}
-          fail(new Error(errorMessage(payload, `Codex Relay server returned ${response.status}`)));
+          fail(new Error(errorMessage(payload, `Agent Relay server returned ${response.status}`)));
         });
         return;
       }
@@ -824,7 +824,7 @@ export function streamWorkspaceTerminalOutput(
       }
     })
     .catch((error: unknown) => {
-      fail(new Error(errorMessage(error, "Codex Relay terminal stream failed.")));
+      fail(new Error(errorMessage(error, "Agent Relay terminal stream failed.")));
     });
 
   return () => {
@@ -894,7 +894,7 @@ function dispatchTerminalOutputSseChunk(
     handlers.onOutput(WorkspaceTerminalOutputResponseSchema.parse(payload));
     return true;
   } catch {
-    handlers.onError(new Error("Codex Relay server returned invalid terminal output."));
+    handlers.onError(new Error("Agent Relay server returned invalid terminal output."));
     return false;
   }
 }
@@ -943,7 +943,7 @@ async function requestNoContent(path: string, init: RequestInit) {
   if (isSessionInvalidStatus(response.status)) {
     clearInvalidClientSession(response.status);
   }
-  const message = errorMessage(payload, `Codex Relay server returned ${response.status}`);
+  const message = errorMessage(payload, `Agent Relay server returned ${response.status}`);
   throw new CodexRelayApiError(message, response.status, errorCode(payload));
 }
 
@@ -1051,13 +1051,13 @@ export function streamThreadRun(
       try {
         handlers.onEvent(parseThreadRunStreamPayload(event.data, decryptResponsePayload));
       } catch {
-        handlers.onError(new Error("Codex Relay server returned an invalid stream event."));
+        handlers.onError(new Error("Agent Relay server returned an invalid stream event."));
       }
     });
   }
 
   source.addEventListener("error", (event) => {
-    const message = "message" in event ? event.message : "Codex Relay stream failed.";
+    const message = "message" in event ? event.message : "Agent Relay stream failed.";
     handlers.onError(new Error(message));
   });
   source.addEventListener("close", () => {
@@ -1129,7 +1129,7 @@ function streamThreadRunWithDirectFetch(
           try {
             payload = decryptResponsePayload(JSON.parse(text));
           } catch {}
-          fail(new Error(errorMessage(payload, `Codex Relay server returned ${response.status}`)));
+          fail(new Error(errorMessage(payload, `Agent Relay server returned ${response.status}`)));
         });
         return;
       }
@@ -1140,7 +1140,7 @@ function streamThreadRunWithDirectFetch(
       close();
     })
     .catch((error: unknown) => {
-      fail(new Error(errorMessage(error, "Codex Relay stream failed.")));
+      fail(new Error(errorMessage(error, "Agent Relay stream failed.")));
     });
 
   return () => {
@@ -1298,7 +1298,7 @@ async function request<T>(
     if (isSessionInvalidStatus(response.status)) {
       clearInvalidClientSession(response.status);
     }
-    const message = errorMessage(payload, `Codex Relay server returned ${response.status}`);
+    const message = errorMessage(payload, `Agent Relay server returned ${response.status}`);
     throw new CodexRelayApiError(message, response.status, errorCode(payload));
   }
 

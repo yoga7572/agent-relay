@@ -33,13 +33,13 @@ describe("Expo push notification sender", () => {
       {
         body: "A Codex turn has finished.",
         data: { intent: "turn_terminal", threadId: "thread-1", turnId: "turn-1" },
-        title: "Codex Relay",
+        title: "Agent Relay",
         to: "ExponentPushToken[active]",
       },
       {
         body: "Codex needs your attention.",
         data: { intent: "action_required", threadId: "thread-2" },
-        title: "Codex Relay",
+        title: "Agent Relay",
         to: "ExponentPushToken[stale]",
       },
     ]);
@@ -53,12 +53,12 @@ describe("Expo push notification sender", () => {
       expect.objectContaining({
         body: "A Codex turn has finished.",
         data: { intent: "turn_terminal", threadId: "thread-1", turnId: "turn-1" },
-        title: "Codex Relay",
+        title: "Agent Relay",
       }),
       expect.objectContaining({
         body: "Codex needs your attention.",
         data: { intent: "action_required", threadId: "thread-2" },
-        title: "Codex Relay",
+        title: "Agent Relay",
       }),
     ]);
   });

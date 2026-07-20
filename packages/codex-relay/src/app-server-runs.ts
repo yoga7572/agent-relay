@@ -700,7 +700,7 @@ export async function streamRunningAppServerThread(input: {
       void input.appServer.rejectRequest(
         request.id,
         -32601,
-        `${request.method} is not supported by Codex Relay mobile yet.`,
+        `${request.method} is not supported by Agent Relay mobile yet.`,
       );
       return;
     }
@@ -1086,7 +1086,7 @@ export async function runAppServerPromptStreamed(input: {
       void input.appServer.rejectRequest(
         request.id,
         -32601,
-        `${request.method} is not supported by Codex Relay mobile yet.`,
+        `${request.method} is not supported by Agent Relay mobile yet.`,
       );
       return;
     }

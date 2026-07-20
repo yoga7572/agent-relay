@@ -20,7 +20,7 @@ export default function appConfig(_context: ConfigContext): ExpoConfig {
         },
         ITSAppUsesNonExemptEncryption: false,
         NSLocalNetworkUsageDescription:
-          "Codex Relay uses the local network to connect this device to the Codex Relay server running on your computer.",
+          "Agent Relay uses the local network to connect this device to the Agent Relay server running on your computer.",
         "UISupportedInterfaceOrientations~ipad": [
           "UIInterfaceOrientationPortrait",
           "UIInterfaceOrientationPortraitUpsideDown",
@@ -67,7 +67,7 @@ export default function appConfig(_context: ConfigContext): ExpoConfig {
         "expo-camera",
         {
           cameraPermission:
-            "Codex Relay uses the camera to scan QR codes that contain your local relay server address, for example to connect this device to the Codex Relay server running on your computer.",
+            "Agent Relay uses the camera to scan QR codes that contain your local relay server address, for example to connect this device to the Agent Relay server running on your computer.",
           microphonePermission: false,
           recordAudioAndroid: false,
           barcodeScannerEnabled: true,
@@ -77,7 +77,7 @@ export default function appConfig(_context: ConfigContext): ExpoConfig {
         "expo-image-picker",
         {
           photosPermission:
-            "Codex Relay uses photo library access so you can attach images to a Codex chat, for example to ask Codex to inspect a screenshot.",
+            "Agent Relay uses photo library access so you can attach images to a Codex chat, for example to ask Codex to inspect a screenshot.",
           microphonePermission: false,
         },
       ],

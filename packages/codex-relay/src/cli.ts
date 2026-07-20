@@ -37,7 +37,7 @@ type ClearPairingResult = {
 const program = new Command()
   .name("codex-relay")
   .description("Run and approve the codex-relay local CLI bridge.")
-  .option("--bg", "run the Codex Relay server in the background")
+  .option("--bg", "run the Agent Relay server in the background")
   .option("--debug", "write verbose relay diagnostics to debug.log")
   .option(
     "--shared-app-server",
@@ -209,13 +209,13 @@ async function approvePairing(rawCode: string | undefined) {
       typeof payload.error === "object" &&
       "message" in payload.error
         ? String(payload.error.message)
-        : `Codex Relay server returned ${response.status}`;
+        : `Agent Relay server returned ${response.status}`;
     console.error(message);
     process.exitCode = 1;
     return;
   }
 
-  console.log("Approved Codex Relay pairing request.");
+  console.log("Approved Agent Relay pairing request.");
 }
 
 async function clearPairings(options: { clearDebugLog: boolean }) {
@@ -269,7 +269,7 @@ async function clearPairingsViaServer(): Promise<ClearPairingResult> {
       typeof payload.error === "object" &&
       "message" in payload.error
         ? String(payload.error.message)
-        : `Codex Relay server returned ${response.status}`;
+        : `Agent Relay server returned ${response.status}`;
     throw new Error(message);
   }
 
@@ -346,7 +346,7 @@ async function printPairingQr() {
   const storedState = await readServerState();
   const state = storedState?.pairingPayload ? storedState : await readServerLogState();
   if (!state?.pairingPayload) {
-    console.error("No running Codex Relay server state was found.");
+    console.error("No running Agent Relay server state was found.");
     console.error(`Start the server first with: ${npxCommand}`);
     console.error(`Or run it in the background with: ${npxCommand} --bg`);
     process.exitCode = 1;
@@ -388,7 +388,7 @@ async function handleServerStartError(error: unknown) {
   const storedState = await readServerState();
   const state = storedState?.pairingPayload ? storedState : await readServerLogState();
 
-  console.error("Codex Relay is already using its local pairing database.");
+  console.error("Agent Relay is already using its local pairing database.");
   console.error("");
   if (existingPid) {
     console.error(`A background server appears to be running (pid ${existingPid}).`);
@@ -400,7 +400,7 @@ async function handleServerStartError(error: unknown) {
     console.error("");
     console.error(`Logs: ${logPath}`);
   } else {
-    console.error("Another Codex Relay process is already running or exited without cleanup.");
+    console.error("Another Agent Relay process is already running or exited without cleanup.");
     if (state?.pairingPayload) {
       console.error("Use the existing server instead of starting a second one:");
       console.error(`  ${npxCommand} qr`);

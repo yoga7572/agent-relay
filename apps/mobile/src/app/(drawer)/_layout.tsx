@@ -77,7 +77,7 @@ function DrawerLayoutContent() {
         name="index"
         options={{
           drawerLabel: "Threads",
-          title: "Codex Relay",
+          title: "Agent Relay",
         }}
       />
       {__DEV__ ? (

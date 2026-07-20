@@ -926,14 +926,14 @@ export function ChatScreen({ initialPairingUrl }: ChatScreenProps = {}) {
             if (!receivedStreamEvent) {
               void recoverThreadAfterStreamLoss(
                 threadId,
-                "Codex Relay stream closed before the running thread attached.",
+                "Agent Relay stream closed before the running thread attached.",
               );
               return;
             }
             if (!sawTerminalStreamEvent) {
               void recoverThreadAfterStreamLoss(
                 threadId,
-                "Codex Relay stream closed before the running thread completed.",
+                "Agent Relay stream closed before the running thread completed.",
               );
               return;
             }
@@ -1316,7 +1316,7 @@ export function ChatScreen({ initialPairingUrl }: ChatScreenProps = {}) {
     }
 
     const healthCheck = setInterval(() => {
-      void keepConnectionIfSessionIsValid("Codex Relay connection lost.");
+      void keepConnectionIfSessionIsValid("Agent Relay connection lost.");
     }, CONNECTION_HEALTH_CHECK_MS);
     return () => clearInterval(healthCheck);
   }, [connection, isRunning, keepConnectionIfSessionIsValid]);
@@ -1744,7 +1744,7 @@ export function ChatScreen({ initialPairingUrl }: ChatScreenProps = {}) {
             if (!receivedStreamEvent) {
               void recoverPromptRunAfterEarlyStreamLoss(
                 runThreadId,
-                "Codex Relay stream closed before the request started.",
+                "Agent Relay stream closed before the request started.",
                 restorePrompt,
               );
               return;
@@ -1754,7 +1754,7 @@ export function ChatScreen({ initialPairingUrl }: ChatScreenProps = {}) {
               setQueuedInputsState(queryClient, runThreadId, []);
               void recoverThreadAfterStreamLoss(
                 runThreadId,
-                "Codex Relay stream closed before the request completed.",
+                "Agent Relay stream closed before the request completed.",
               );
               return;
             }
@@ -2395,7 +2395,7 @@ export function ChatScreen({ initialPairingUrl }: ChatScreenProps = {}) {
       skillsLoadState={skillsLoadState}
       subtitle={activeWorkspacePath ?? "codex-relay"}
       threadId={activeThreadId}
-      title={activeThread?.title ?? "Codex Relay"}
+      title={activeThread?.title ?? "Agent Relay"}
       trailingActions={chatTrailingActions}
       workspacePath={activeWorkspacePath}
     />
@@ -2879,12 +2879,12 @@ function basename(path: string) {
 }
 
 function errorMessage(error: unknown) {
-  return error instanceof Error ? error.message : "Unable to reach the Codex Relay server.";
+  return error instanceof Error ? error.message : "Unable to reach the Agent Relay server.";
 }
 
 function scannerPairingFailureMessage(error: unknown) {
   return isPairingQrPayloadError(error)
-    ? "This is not the Codex Relay QR. Scan the QR shown on your computer."
+    ? "This is not the Agent Relay QR. Scan the QR shown on your computer."
     : "Could not connect. Use the same Wi-Fi or turn on Tailscale, then scan again.";
 }
 

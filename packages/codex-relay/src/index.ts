@@ -194,7 +194,7 @@ function formatStartupInstructions(details: {
   sharedAppServerRemoteAddress?: string;
 }) {
   const lines = [
-    `${color.prompt("›")} Scan the QR code above to pair ${color.brand("Codex Relay mobile")}.`,
+    `${color.prompt("›")} Scan the QR code above to pair ${color.brand("Agent Relay mobile")}.`,
     "",
     `${color.prompt("›")} Mobile: ${color.url(details.connectUrl)}`,
     ...formatConnectUrlGuidance(details.connectUrl),

@@ -1115,7 +1115,7 @@ export function createOpenApiDocument() {
   return {
     openapi: "3.1.0",
     info: {
-      title: "Codex Relay Local Codex API",
+      title: "Agent Relay Local Codex API",
       version: "1.2.0",
     },
     paths: {

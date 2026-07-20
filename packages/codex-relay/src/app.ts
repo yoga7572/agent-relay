@@ -885,7 +885,7 @@ export function createApp(options: AppOptions = {}) {
       ? await options.pairing.sessions.getValidSession(tokenHash, Date.now())
       : undefined;
     if (!tokenHash || !validSession) {
-      return c.json(apiError("unauthorized", "Pair this device with the Codex Relay server."), 401);
+      return c.json(apiError("unauthorized", "Pair this device with the Agent Relay server."), 401);
     }
     if (options.pairing.serverIdentity && !secureSessionsByTokenHash.has(tokenHash)) {
       if (validSession.secureSession) {
@@ -1119,7 +1119,7 @@ export function createApp(options: AppOptions = {}) {
       ? await getValidClientSession(options.pairing, oldToken)
       : undefined;
     if (!oldToken || !oldSession) {
-      return c.json(apiError("unauthorized", "Pair this device with the Codex Relay server."), 401);
+      return c.json(apiError("unauthorized", "Pair this device with the Agent Relay server."), 401);
     }
 
     const clientToken = options.pairing.createClientToken();

@@ -15,7 +15,7 @@ afterEach(() => {
   clearCodexRelayServerUrlState();
 });
 
-describe("mobile Codex Relay API session storage", () => {
+describe("mobile Agent Relay API session storage", () => {
   it("clears the selected server URL and stored candidates", () => {
     setCodexRelayServerUrl("http://100.64.0.11:8787");
     saveCodexRelayServerUrlCandidates([

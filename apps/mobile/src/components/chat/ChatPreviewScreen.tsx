@@ -486,7 +486,7 @@ function diffFixture() {
 function errorFixture() {
   return [
     previewMessage({
-      content: "Preview failure state: unable to reach the local Codex Relay server.",
+      content: "Preview failure state: unable to reach the local Agent Relay server.",
       id: `error-${Date.now()}`,
       role: "error",
       state: "failed",

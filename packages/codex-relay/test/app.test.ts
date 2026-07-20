@@ -146,7 +146,7 @@ async function waitUntil(assertion: () => void | Promise<void>) {
   }
 }
 
-describe("Codex Relay server routes", () => {
+describe("Agent Relay server routes", () => {
   it("returns relay package version", async () => {
     const app = createApp({ codex: createMockCodex(), workspacePath: "/tmp/codex-relay" });
 

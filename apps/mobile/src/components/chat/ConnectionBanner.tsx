@@ -118,7 +118,7 @@ export function ConnectionBanner({
               icon="workspace"
               label="2"
               title="Choose Wi-Fi or Tailscale"
-              body="Same Wi-Fi is enough nearby. To use Codex Relay away from this Wi-Fi, install Tailscale on your computer and phone, sign in to the same account, and make sure both say Connected before scanning."
+              body="Same Wi-Fi is enough nearby. To use Agent Relay away from this Wi-Fi, install Tailscale on your computer and phone, sign in to the same account, and make sure both say Connected before scanning."
               actionLabel="Open Tailscale on App Store"
               actionAccessibilityLabel="Open Tailscale on the App Store"
               onAction={() => void Linking.openURL(tailscaleAppStoreUrl)}

@@ -585,7 +585,7 @@ function useThreadDrawerActions({
         syncPairedSessionState();
         setConnection(
           "offline",
-          caught instanceof Error ? caught.message : "Unable to create a new Codex Relay thread.",
+          caught instanceof Error ? caught.message : "Unable to create a new Agent Relay thread.",
         );
       } finally {
         dispatchUi({ type: "set-creating-thread", value: false });
@@ -711,7 +711,7 @@ function DrawerFooter({
     <View style={[styles.footerBlock, { paddingBottom: Math.max(bottomInset, 8) }]}>
       <Pressable
         accessibilityRole="link"
-        accessibilityLabel="Open Codex Relay GitHub repository"
+        accessibilityLabel="Open Agent Relay GitHub repository"
         onPress={() => void Linking.openURL(codexRelayRepositoryUrl)}
         style={styles.repositoryFooter}
       >
@@ -721,7 +721,7 @@ function DrawerFooter({
               <FaGithub size={16} color={theme.text} />
             </View>
             <View style={[styles.repositoryFooterCopy, pressed && styles.drawerPressedContent]}>
-              <Text style={styles.repositoryFooterTitle}>Codex Relay on GitHub</Text>
+              <Text style={styles.repositoryFooterTitle}>Agent Relay on GitHub</Text>
             </View>
           </>
         )}
@@ -944,7 +944,7 @@ function DrawerListHeader({
   return (
     <View style={styles.header}>
       <View style={styles.brandRow}>
-        <Text style={styles.brandText}>Codex Relay</Text>
+        <Text style={styles.brandText}>Agent Relay</Text>
         {showCloseButton ? (
           <Button
             accessibilityLabel="Close menu"

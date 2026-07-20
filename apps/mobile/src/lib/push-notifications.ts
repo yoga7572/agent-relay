@@ -17,7 +17,7 @@ let foregroundNotificationHandlerConfigured = false;
 
 export class PushNotificationPermissionDeniedError extends Error {
   constructor() {
-    super("Notifications are not allowed for Codex Relay.");
+    super("Notifications are not allowed for Agent Relay.");
     this.name = "PushNotificationPermissionDeniedError";
   }
 }
@@ -46,7 +46,7 @@ export async function getExpoPushToken() {
   if (platform === "android") {
     await Notifications.setNotificationChannelAsync("default", {
       importance: Notifications.AndroidImportance.DEFAULT,
-      name: "Codex Relay",
+      name: "Agent Relay",
     });
   }
 

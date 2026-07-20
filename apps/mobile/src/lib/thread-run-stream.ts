@@ -95,7 +95,7 @@ export function parseThreadRunStreamPayload(
     }
   } catch {}
 
-  throw new Error("Codex Relay server returned an invalid stream event.");
+  throw new Error("Agent Relay server returned an invalid stream event.");
 }
 
 export function dispatchThreadRunSseChunk(

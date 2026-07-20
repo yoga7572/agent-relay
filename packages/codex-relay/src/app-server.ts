@@ -443,7 +443,7 @@ export class CodexAppServerClient {
     await this.requestRaw("initialize", {
       clientInfo: {
         name: "codex-relay",
-        title: "Codex Relay Mobile Server",
+        title: "Agent Relay Mobile Server",
         version: "1.2.0",
       },
       capabilities: {

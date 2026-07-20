@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { codexRelayDataPath } from "../src/paths.js";
 
-describe("Codex Relay data paths", () => {
+describe("Agent Relay data paths", () => {
   const originalCwd = process.cwd();
 
   afterEach(() => {

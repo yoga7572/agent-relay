@@ -5,7 +5,7 @@ import type { ErrorResponse } from "./api-schema.js";
 export function validationError(error: z.ZodError): ErrorResponse {
   return apiError(
     "invalid_request",
-    "Request body did not match the Codex Relay API schema.",
+    "Request body did not match the Agent Relay API schema.",
     error.issues.map((issue) => `${issue.path.join(".") || "body"}: ${issue.message}`),
   );
 }
