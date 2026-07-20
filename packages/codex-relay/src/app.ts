@@ -261,6 +261,35 @@ import {
   type SecureSessionHandle,
 } from "./sse.js";
 import {
+  appServerCollaborationMode,
+  appServerTurnInput,
+  buildThreadOptions,
+  collaborationModeTemplates,
+  hasExplicitRunOptions,
+  promptForCollaborationMode,
+  promptWithAttachmentReferences,
+  promptWithAttachments,
+  resolveAppServerRuntime,
+  withRuntimePreferences,
+} from "./run-options.js";
+import {
+  createApprovalCode,
+  createSecureSessionHandle,
+  defaultPushNotificationPreferences,
+  externalRequestOrigin,
+  getSecureSessionForRequest,
+  getValidClientSession,
+  normalizeApprovalCode,
+  normalizeClientSessionId,
+  pairedClientSessionIdForAuthorization,
+  parseBearerToken,
+  parsePlainJson,
+  parseRequestJson,
+  secureJson,
+  validateThreadWorkspacePath,
+  type PairingOptions,
+} from "./request-auth.js";
+import {
   appServerAgentMessageParts,
   appServerThreadGoalFromParams,
   appServerTurnShell,
@@ -293,19 +322,6 @@ import {
 
 const requirePackage = createRequire(import.meta.url);
 const relayPackage = requirePackage("../package.json") as { version: string };
-const collaborationModeTemplateNames = ["default", "execute", "pair_programming", "plan"] as const;
-const knownCollaborationModeNames = "Default and Plan";
-
-function readCollaborationModeTemplate(name: (typeof collaborationModeTemplateNames)[number]) {
-  return readFileSync(new URL(`./collaboration-mode-templates/${name}.md`, import.meta.url), "utf8")
-    .replaceAll("{{KNOWN_MODE_NAMES}}", knownCollaborationModeNames)
-    .trim();
-}
-
-const collaborationModeTemplates = Object.fromEntries(
-  collaborationModeTemplateNames.map((name) => [name, readCollaborationModeTemplate(name)]),
-) as Record<(typeof collaborationModeTemplateNames)[number], string>;
-
 type AppOptions = {
   agentProviders?: AgentProvider[];
   appServer?: CodexAppServerClient | null;
@@ -322,23 +338,6 @@ type AppOptions = {
     readonly url: string;
   }) => Promise<WorkspaceTailscaleServeResponse>;
   workspacePath?: string;
-};
-
-type PairingOptions = {
-  approvalSecret?: string;
-  approvalTtlMs?: number;
-  dangerouslyAutoApprove?: boolean;
-  serverIdentity?: ServerIdentity;
-  createClientToken: () => string;
-  hashClientToken: (token: string) => string;
-  sessions: PairingSessionStore;
-  tokenTtlMs: number;
-  onPaired?: (client: { clientName?: string; tokenCount: number }) => void;
-  onPairAttempt?: (client: { remoteAddress?: string }) => void;
-  onPairApprovalRequested?: (client: { approvalCode: string; clientName?: string }) => void;
-  onPairApproved?: (client: { approvalCode: string; clientName?: string }) => void;
-  onPairingsCleared?: (result: { pendingPairingsCleared: number; sessionsCleared: number }) => void;
-  onTokenRefreshed?: (client: { clientName?: string; tokenCount: number }) => void;
 };
 
 type ThreadMetadata = ThreadSummary;
@@ -3666,91 +3665,6 @@ export function createApp(options: AppOptions = {}) {
   return app;
 }
 
-function parseBearerToken(value: string | undefined) {
-  const match = value?.match(/^Bearer\s+(.+)$/i);
-  return match?.[1];
-}
-
-async function pairedClientSessionIdForAuthorization(
-  authorization: string | undefined,
-  pairing: PairingOptions | undefined,
-) {
-  if (!pairing) {
-    return undefined;
-  }
-  const token = parseBearerToken(authorization);
-  if (!token) {
-    return undefined;
-  }
-  const session = await pairing.sessions.getValidSession(
-    pairing.hashClientToken(token),
-    Date.now(),
-  );
-  return session?.clientSessionId;
-}
-
-function defaultPushNotificationPreferences() {
-  return { actionRequired: false, turnTerminal: false };
-}
-
-function normalizeApprovalCode(value: string) {
-  const normalized = value
-    .toUpperCase()
-    .replace(/[^A-Z0-9]/g, "")
-    .replaceAll("O", "0")
-    .replaceAll("I", "1");
-  return normalized.length === 8 ? `${normalized.slice(0, 4)}-${normalized.slice(4)}` : normalized;
-}
-
-function normalizeClientSessionId(value: string | undefined) {
-  const trimmed = value?.trim();
-  return trimmed ? trimmed.slice(0, 120) : undefined;
-}
-
-async function validateThreadWorkspacePath(rootPath: string, requestedPath: string | undefined) {
-  const resolved = resolve(requestedPath ?? rootPath);
-
-  try {
-    const workspaceStat = await stat(resolved);
-    if (!workspaceStat.isDirectory()) {
-      return { success: false as const, error: "New chat workspace must be a directory." };
-    }
-  } catch (error) {
-    return { success: false as const, error: errorMessage(error) };
-  }
-
-  return { success: true as const, path: resolved };
-}
-
-async function createApprovalCode(sessions: PairingSessionStore) {
-  for (let attempt = 0; attempt < 8; attempt += 1) {
-    const code = normalizeApprovalCode(crypto.randomUUID().replace(/-/g, "").slice(0, 8));
-    if (!(await sessions.getPendingPairing(code, Date.now()))) {
-      return code;
-    }
-  }
-
-  throw new Error("Unable to allocate a pairing approval code.");
-}
-
-async function getValidClientSession(pairing: PairingOptions, token: string) {
-  return pairing.sessions.getValidSession(pairing.hashClientToken(token), Date.now());
-}
-
-function externalRequestOrigin(requestUrl: string, header: (name: string) => string | undefined) {
-  const request = new URL(requestUrl);
-  const forwardedProto = header("x-forwarded-proto")?.split(",")[0]?.trim();
-  const forwardedHost = header("x-forwarded-host")?.split(",")[0]?.trim();
-  const host = forwardedHost || header("host");
-  const protocol = forwardedProto || request.protocol.replace(":", "");
-
-  if (host) {
-    return `${protocol}://${host}`;
-  }
-
-  return request.origin;
-}
-
 function createThreadRecord(input: {
   codex: CodexClient;
   liveThreads: Map<string, ReturnType<CodexClient["startThread"]>>;
@@ -5482,271 +5396,6 @@ function canRecoverMissingAppServerThread(input: {
   const messages = input.messagesByThreadId.get(input.threadId) ?? [];
   const latestUserMessage = [...messages].reverse().find((message) => message.role === "user");
   return latestUserMessage?.id === input.userMessageId;
-}
-
-async function parseRequestJson<T extends z.ZodType>(
-  c: { req: { header: (name: string) => string | undefined; raw: Request } },
-  pairing: PairingOptions | undefined,
-  secureSessionsByTokenHash: Map<string, SecureSession>,
-  schema: T,
-) {
-  let payload: unknown;
-  try {
-    payload = await c.req.raw.json();
-  } catch {
-    payload = {};
-  }
-
-  const secureSession = getSecureSessionForRequest(c, pairing, secureSessionsByTokenHash);
-  if (secureSession) {
-    const envelope = EncryptedPayloadSchema.safeParse(payload);
-    if (!envelope.success) {
-      return schema.safeParse({ __invalidEncryptedPayload: true });
-    }
-
-    try {
-      payload = JSON.parse(decryptFromMobile(secureSession.session, envelope.data));
-      await secureSession.persist();
-    } catch {
-      payload = { __invalidEncryptedPayload: true };
-    }
-  }
-
-  return schema.safeParse(payload);
-}
-
-async function parsePlainJson<T extends z.ZodType>(request: Request, schema: T) {
-  let payload: unknown;
-  try {
-    payload = await request.json();
-  } catch {
-    payload = {};
-  }
-
-  return schema.safeParse(payload);
-}
-
-async function secureJson(
-  c: {
-    json: (payload: unknown, status?: number) => Response;
-    req: { header: (name: string) => string | undefined };
-  },
-  pairing: PairingOptions | undefined,
-  secureSessionsByTokenHash: Map<string, SecureSession>,
-  payload: unknown,
-  status?: number,
-) {
-  const secureSession = getSecureSessionForRequest(c, pairing, secureSessionsByTokenHash);
-  if (!secureSession) {
-    return c.json(payload, status);
-  }
-
-  const encrypted = EncryptedPayloadSchema.parse(
-    encryptForMobile(secureSession.session, JSON.stringify(payload)),
-  );
-  await secureSession.persist();
-  return c.json(encrypted, status);
-}
-
-function getSecureSessionForRequest(
-  c: { req: { header: (name: string) => string | undefined } },
-  pairing: PairingOptions | undefined,
-  secureSessionsByTokenHash: Map<string, SecureSession>,
-) {
-  const token = parseBearerToken(c.req.header("authorization"));
-  if (!token || !pairing) {
-    return undefined;
-  }
-
-  const tokenHash = pairing.hashClientToken(token);
-  const session = secureSessionsByTokenHash.get(tokenHash);
-  return session ? createSecureSessionHandle(pairing, tokenHash, session) : undefined;
-}
-
-function createSecureSessionHandle(
-  pairing: PairingOptions,
-  tokenHash: string,
-  session: SecureSession,
-): SecureSessionHandle {
-  let pendingPersist = Promise.resolve();
-  return {
-    persist: () => {
-      pendingPersist = pendingPersist
-        .catch(() => undefined)
-        .then(() => pairing.sessions.updateSecureSession(tokenHash, session));
-      return pendingPersist;
-    },
-    session,
-    tokenHash,
-  };
-}
-
-function promptWithAttachments(prompt: string, attachments: PromptAttachment[]) {
-  if (attachments.length === 0) {
-    return prompt;
-  }
-
-  const attachmentPayload = attachments
-    .map((attachment, index) => {
-      const name = attachment.name ? ` (${attachment.name})` : "";
-      const reference = attachment.path ?? attachment.url ?? "";
-      return `Attached image ${index + 1}${name}${reference ? `:\n${reference}` : ""}`;
-    })
-    .join("\n\n");
-
-  return `${prompt}\n\n${attachmentPayload}`;
-}
-
-function promptWithAttachmentReferences(prompt: string, attachments: PromptAttachment[]) {
-  if (attachments.length === 0) {
-    return prompt;
-  }
-
-  const attachmentPayload = attachments
-    .map((attachment, index) => attachmentReferenceLabel(index, attachment.name))
-    .join("\n");
-
-  return `${prompt}\n\n${attachmentPayload}`;
-}
-
-function appServerTurnInput(
-  prompt: string,
-  attachments: PromptAttachment[],
-  skills: PromptSkill[],
-): AppServerTurnStartParams["input"] {
-  const context = normalizePromptContext({ attachments, skills });
-  const attachmentInputs: AppServerUserInput[] = [];
-  for (const attachment of context.attachments) {
-    if (attachment.path) {
-      attachmentInputs.push({ type: "localImage", path: attachment.path });
-    } else if (attachment.url) {
-      attachmentInputs.push({ type: "image", url: attachment.url });
-    }
-  }
-  return [
-    { type: "text", text: prompt, text_elements: [] },
-    ...attachmentInputs,
-    ...context.skills.map((skill) => ({
-      type: "skill" as const,
-      name: skill.name,
-      path: skill.path,
-    })),
-  ];
-}
-
-function promptForCollaborationMode(prompt: string, collaborationMode?: ThreadCollaborationMode) {
-  if (collaborationMode !== "plan") {
-    return prompt;
-  }
-  return `${collaborationModeTemplates.plan}\n\nUser request:\n${prompt}`;
-}
-
-function appServerCollaborationMode(options: {
-  collaborationMode?: ThreadCollaborationMode;
-  model?: string;
-  reasoningEffort?: string;
-}): AppServerTurnStartParams["collaborationMode"] {
-  if (!options.collaborationMode) {
-    return null;
-  }
-
-  return {
-    mode: options.collaborationMode,
-    settings: {
-      developer_instructions: null,
-      model: options.model ?? defaultCodexModel,
-      reasoning_effort: options.reasoningEffort ?? null,
-    },
-  };
-}
-
-function buildThreadOptions(
-  base: Parameters<CodexClient["startThread"]>[0],
-  options: {
-    approvalPolicy?: string;
-    model?: string;
-    serviceTier?: string;
-    reasoningEffort?: string;
-    runtimeMode?: RuntimeMode;
-    sandboxMode?: string;
-  },
-): Parameters<CodexClient["startThread"]>[0] {
-  const runtime = resolveRuntimeOptions(options.runtimeMode);
-  const reasoningEffort = KnownReasoningEffortSchema.safeParse(options.reasoningEffort);
-  return {
-    ...base,
-    ...runtime,
-    ...(options.model ? { model: options.model } : {}),
-    ...(reasoningEffort.success ? { modelReasoningEffort: reasoningEffort.data } : {}),
-    ...(options.approvalPolicy ? { approvalPolicy: options.approvalPolicy as never } : {}),
-    ...(options.sandboxMode ? { sandboxMode: options.sandboxMode as never } : {}),
-  };
-}
-
-function withRuntimePreferences<T extends RuntimeOptionSubset>(
-  preferences: RuntimePreferences,
-  options: T,
-): T {
-  return {
-    ...options,
-    approvalPolicy: options.approvalPolicy,
-    model: options.model ?? preferences.model,
-    serviceTier: options.serviceTier ?? preferences.serviceTier,
-    reasoningEffort: options.reasoningEffort ?? preferences.reasoningEffort,
-    runtimeMode: options.runtimeMode ?? preferences.runtimeMode,
-    sandboxMode: options.sandboxMode,
-  };
-}
-
-function resolveAppServerRuntime(options: RuntimeOptionSubset | undefined, workspacePath: string) {
-  const runtime = resolveRuntimeOptions(options?.runtimeMode) ?? {};
-  const sandbox = options?.sandboxMode ?? runtime.sandboxMode ?? "workspace-write";
-  return {
-    approvalPolicy: options?.approvalPolicy ?? runtime.approvalPolicy ?? "on-request",
-    sandbox,
-    sandboxPolicy: sandboxPolicyForMode(sandbox, workspacePath),
-  };
-}
-
-function sandboxPolicyForMode(sandboxMode: string, workspacePath: string) {
-  if (sandboxMode === "danger-full-access") {
-    return { type: "dangerFullAccess" };
-  }
-  if (sandboxMode === "read-only") {
-    return {
-      type: "readOnly",
-      access: { type: "fullAccess" },
-      networkAccess: false,
-    };
-  }
-  return {
-    type: "workspaceWrite",
-    writableRoots: [workspacePath],
-    readOnlyAccess: { type: "fullAccess" },
-    networkAccess: false,
-    excludeTmpdirEnvVar: false,
-    excludeSlashTmp: false,
-  };
-}
-
-function hasExplicitRunOptions(options: {
-  approvalPolicy?: string;
-  collaborationMode?: ThreadCollaborationMode;
-  model?: string;
-  serviceTier?: string;
-  reasoningEffort?: string;
-  runtimeMode?: RuntimeMode;
-  sandboxMode?: string;
-}) {
-  return Boolean(
-    options.model ||
-    options.serviceTier ||
-    options.reasoningEffort ||
-    options.approvalPolicy ||
-    options.sandboxMode ||
-    options.collaborationMode === "plan" ||
-    options.runtimeMode,
-  );
 }
 
 function observeAppServerPushNotifications(
