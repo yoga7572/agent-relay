@@ -52,6 +52,7 @@ import { ThemedText } from "@/components/themed-text";
 import { AppToast } from "@/components/ui/toast";
 import { Colors, Fonts, Spacing } from "@/constants/theme";
 import { activeThreadAfterRefresh } from "@/lib/active-thread-selection";
+import { pairingRecoveryToastMessage } from "@/lib/connection-error-toast";
 import {
   getCodexRelayServerUrl,
   hasCodexRelaySession,
@@ -217,8 +218,12 @@ export function ChatScreen({ initialPairingUrl }: ChatScreenProps = {}) {
   const [previewPaneWidth, setPreviewPaneWidth] = useState(DEFAULT_PREVIEW_PANE_WIDTH);
   const [scannerMessage, setScannerMessage] = useState("Point the camera at the connection QR.");
   const copyToastIdRef = useRef(0);
+  const connectionErrorToastIdRef = useRef(0);
   const runtimePreferencesCoordinator = useMemo(createRuntimePreferencesCoordinator, []);
   const [copyToast, setCopyToast] = useState<{ id: number } | undefined>(undefined);
+  const [connectionErrorToast, setConnectionErrorToast] = useState<
+    { id: number; message: string } | undefined
+  >(undefined);
   const [cameraPermission, requestCameraPermission] = useCameraPermissions();
   const usesExpandedSidebar = width >= EXPANDED_DRAWER_BREAKPOINT;
   const usesWideLayout = width >= THREE_PANE_LAYOUT_BREAKPOINT;
@@ -408,6 +413,15 @@ export function ChatScreen({ initialPairingUrl }: ChatScreenProps = {}) {
   const connection = useSelector(() => chatStore$.connection.get());
   const error = useSelector(() => chatStore$.error.get());
   const hasPairedSession = useSelector(() => chatStore$.hasPairedSession.get());
+
+  useEffect(() => {
+    const message = connection === "offline" ? pairingRecoveryToastMessage(error) : undefined;
+    if (!message) {
+      return;
+    }
+    connectionErrorToastIdRef.current += 1;
+    setConnectionErrorToast({ id: connectionErrorToastIdRef.current, message });
+  }, [connection, error]);
   const collaborationMode = useSelector(
     () =>
       chatStore$.collaborationModeByThreadId[composerThreadKey(activeThreadId)].get() ??
@@ -2482,6 +2496,19 @@ export function ChatScreen({ initialPairingUrl }: ChatScreenProps = {}) {
           visible
           onDismiss={() =>
             setCopyToast((current) => (current?.id === copyToast.id ? undefined : current))
+          }
+        />
+      ) : null}
+      {connectionErrorToast ? (
+        <AppToast
+          key={connectionErrorToast.id}
+          title="Pairing needs attention"
+          message={connectionErrorToast.message}
+          visible
+          onDismiss={() =>
+            setConnectionErrorToast((current) =>
+              current?.id === connectionErrorToast.id ? undefined : current,
+            )
           }
         />
       ) : null}
