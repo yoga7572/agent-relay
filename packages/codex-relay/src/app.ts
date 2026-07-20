@@ -2597,6 +2597,19 @@ export function createApp(options: AppOptions = {}) {
           400,
         );
       }
+      if (parsed.data.prompt) {
+        // Never drop a prompt silently: provider turns are stream-only.
+        return secureJson(
+          c,
+          options.pairing,
+          secureSessionsByTokenHash,
+          apiError(
+            "unsupported",
+            "Create the provider thread without a prompt, then send it via POST /v1/threads/:threadId/runs/stream.",
+          ),
+          400,
+        );
+      }
       const now = new Date().toISOString();
       const pendingThreadId = prefixedThreadId(provider.name, `pending-${randomUUID()}`);
       const metadata = ThreadSummarySchema.parse({
@@ -2686,6 +2699,20 @@ export function createApp(options: AppOptions = {}) {
 
   app.post("/v1/threads/:threadId/runs", async (c) => {
     const threadId = c.req.param("threadId");
+    if (parsePrefixedThreadId(threadId)) {
+      // Buffered runs are a codex-SDK path; provider turns are stream-only so
+      // approvals and deltas always have a live channel back to the client.
+      return secureJson(
+        c,
+        options.pairing,
+        secureSessionsByTokenHash,
+        apiError(
+          "unsupported",
+          `Thread ${threadId} belongs to an external agent provider; use POST /v1/threads/${threadId}/runs/stream instead.`,
+        ),
+        400,
+      );
+    }
     const knownThread = await ensureKnownThread({
       appServer,
       threadId,

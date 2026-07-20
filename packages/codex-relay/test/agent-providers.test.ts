@@ -246,6 +246,27 @@ describe("agent provider app integration", () => {
     expect(body.thread.title).toBe("Cursor 新会话");
   });
 
+  it("rejects buffered runs and prompt-on-create for provider threads", async () => {
+    const provider = createFakeProvider("claude", () => undefined);
+    const app = createApp({ agentProviders: [provider] });
+
+    const createWithPrompt = await app.request("/v1/threads", {
+      method: "POST",
+      body: JSON.stringify({ provider: "claude", prompt: "hi" }),
+      headers: { "content-type": "application/json" },
+    });
+    expect(createWithPrompt.status).toBe(400);
+    expect((await createWithPrompt.json()).error.code).toBe("unsupported");
+
+    const bufferedRun = await app.request("/v1/threads/claude:disk-1/runs", {
+      method: "POST",
+      body: JSON.stringify({ prompt: "hi" }),
+      headers: { "content-type": "application/json" },
+    });
+    expect(bufferedRun.status).toBe(400);
+    expect((await bufferedRun.json()).error.message).toContain("runs/stream");
+  });
+
   it("streams a provider turn and swaps in the native thread id", async () => {
     const provider = createFakeProvider("claude", (input) => {
       expect(input.nativeThreadId).toBe("");
