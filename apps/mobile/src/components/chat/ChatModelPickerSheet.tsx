@@ -16,6 +16,7 @@ import { PowerSelector } from "./PowerSelector";
 
 export function ChatModelPickerSheet({
   activeModel,
+  modelOnly = false,
   models,
   onClose,
   onModelSelect,
@@ -27,6 +28,7 @@ export function ChatModelPickerSheet({
   visible,
 }: {
   activeModel: CodexModel | undefined;
+  modelOnly?: boolean;
   models: CodexModel[];
   onClose: () => void;
   onModelSelect: (model: string, reasoningEffort?: ReasoningEffort) => void;
@@ -49,7 +51,10 @@ export function ChatModelPickerSheet({
   const hasCompactPower = powerSelections.length >= 4;
   const hasCustomSelection = hasCompactPower && Boolean(effectiveSelectedModel) && !selectedPower;
   const showAdvanced =
-    !hasCompactPower || viewMode === "advanced" || (viewMode !== "compact" && hasCustomSelection);
+    modelOnly ||
+    !hasCompactPower ||
+    viewMode === "advanced" ||
+    (viewMode !== "compact" && hasCustomSelection);
   const presentation = modelPickerSheetPresentation(showAdvanced, hasCompactPower);
   const fastServiceTier = fastServiceTierForModel(activeModel);
   const isFastModeEnabled = Boolean(fastServiceTier && selectedServiceTier === fastServiceTier.id);
@@ -88,21 +93,23 @@ export function ChatModelPickerSheet({
   return (
     <AppBottomSheet
       backAccessibilityLabel="Back to Power"
-      title={showAdvanced ? "Advanced" : "Power"}
+      title={modelOnly ? "Model" : showAdvanced ? "Advanced" : "Power"}
       subtitle={
-        showAdvanced
-          ? "Choose the model, reasoning effort, and response speed."
-          : "Balance faster replies with smarter reasoning."
+        modelOnly
+          ? "Choose the model for this provider."
+          : showAdvanced
+            ? "Choose the model, reasoning effort, and response speed."
+            : "Balance faster replies with smarter reasoning."
       }
       enableDynamicSizing={presentation.enableDynamicSizing}
       expandedSnapPercent={presentation.expandedSnapPercent}
       initialSnapIndex={presentation.initialSnapIndex}
-      onBack={presentation.showBackButton ? returnToCompactPower : undefined}
+      onBack={!modelOnly && presentation.showBackButton ? returnToCompactPower : undefined}
       onClose={onClose}
       scrollable={presentation.scrollable}
       visible={visible}
     >
-      {!showAdvanced ? (
+      {!showAdvanced && !modelOnly ? (
         <>
           <PowerSelector
             fastAvailable={Boolean(fastServiceTier)}

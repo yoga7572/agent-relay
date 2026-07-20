@@ -1,6 +1,4 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { createReadStream } from "node:fs";
-import { stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import { createInterface } from "node:readline";
@@ -12,10 +10,10 @@ import {
   firstUserTitle,
   listJsonlFiles,
   listSubdirectories,
-  normalizedEntries,
   parseJsonLine,
   readNormalizedHistory,
   textFromContentBlocks,
+  watchNormalizedHistory,
   type NormalizedHistoryEntry,
 } from "./session-files.js";
 import {
@@ -213,83 +211,28 @@ export class CursorProvider implements AgentProvider {
       return undefined;
     }
 
-    // Snapshot the byte boundary before reading history. If Cursor appends in
-    // between, the first poll may replay that final line; the duplicate guard
-    // below (and the server guard) makes this race lossless.
-    let fileInfo = await stat(path);
-    let offset = fileInfo.size;
-    let inode = fileInfo.ino;
-    let pending = "";
-    let polling = false;
-    let stopped = false;
-    const history = dedupeConsecutiveHistory(
-      await readNormalizedHistory(path, normalizeCursorHistoryLine),
-    );
-    let previous = history.at(-1);
-
-    const poll = async () => {
-      if (polling || stopped) {
-        return;
-      }
-      polling = true;
-      try {
-        fileInfo = await stat(path);
-        if (fileInfo.ino !== inode || fileInfo.size < offset) {
-          inode = fileInfo.ino;
-          offset = 0;
-          pending = "";
-          previous = undefined;
-        }
-        if (fileInfo.size === offset) {
-          return;
-        }
-
-        const appended = await readUtf8Range(path, offset, fileInfo.size - 1);
-        offset = fileInfo.size;
-        const complete = `${pending}${appended}`;
-        const lines = complete.split("\n");
-        pending = lines.pop() ?? "";
-        if (pending && parseJsonLine(pending)) {
-          lines.push(pending);
-          pending = "";
-        }
-
-        for (const line of lines) {
-          for (const message of normalizedEntries(normalizeCursorHistoryLine(line))) {
-            if (
-              message.role === "user" &&
-              previous?.role === message.role &&
-              previous.content === message.content
-            ) {
-              continue;
-            }
-            previous = message;
-            input.emit(message);
-          }
-        }
-      } catch (error) {
+    const disposeWatch = await watchNormalizedHistory({
+      path,
+      normalize: normalizeCursorHistoryLine,
+      emit: input.emit,
+      pollMs: this.watchPollMs,
+      onError: (error) => {
         relayDebugLog("agent_provider.cursor.watch_failed", {
           error: error instanceof Error ? error.message : String(error),
           nativeThreadId: input.nativeThreadId,
         });
-      } finally {
-        polling = false;
-      }
-    };
-
-    const timer = setInterval(() => {
-      void poll();
-    }, this.watchPollMs);
+      },
+    });
+    let stopped = false;
     const dispose = () => {
       if (stopped) {
         return;
       }
       stopped = true;
-      clearInterval(timer);
+      disposeWatch();
       this.watchDisposers.delete(dispose);
     };
     this.watchDisposers.add(dispose);
-    void poll();
     return dispose;
   }
 
@@ -450,15 +393,6 @@ export class CursorProvider implements AgentProvider {
     }
     this.running.clear();
   }
-}
-
-async function readUtf8Range(path: string, start: number, end: number): Promise<string> {
-  let result = "";
-  const stream = createReadStream(path, { encoding: "utf8", start, end });
-  for await (const chunk of stream) {
-    result += chunk;
-  }
-  return result;
 }
 
 function cursorMessageTimestamp(content: string): string | undefined {

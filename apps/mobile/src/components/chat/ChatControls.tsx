@@ -23,6 +23,7 @@ export function ChatControls({
   selectedModel,
   selectedReasoningEffort,
   selectedServiceTier,
+  showRuntimeControls = true,
 }: {
   models: CodexModel[];
   onRuntimeModeChange: (mode: RuntimeMode) => void;
@@ -33,6 +34,7 @@ export function ChatControls({
   selectedModel?: string;
   selectedReasoningEffort?: ReasoningEffort;
   selectedServiceTier?: string;
+  showRuntimeControls?: boolean;
 }) {
   const [activePicker, setActivePicker] = useState<"model" | "runtime" | undefined>();
   const activeModel = modelForSelection(models, selectedModel);
@@ -60,18 +62,20 @@ export function ChatControls({
         modelDisabled={models.length === 0}
         modelLabel={modelLabel}
         onModelPress={() => openPicker("model")}
-        onRuntimePress={() => openPicker("runtime")}
-        runtimeOption={selectedRuntimeOption}
+        onRuntimePress={showRuntimeControls ? () => openPicker("runtime") : undefined}
+        runtimeOption={showRuntimeControls ? selectedRuntimeOption : undefined}
       />
-      <RuntimeModeSheet
-        onClose={closePicker}
-        onSelect={(mode) => {
-          onRuntimeModeChange(mode);
-          closePicker();
-        }}
-        runtimeMode={runtimeMode}
-        visible={activePicker === "runtime"}
-      />
+      {showRuntimeControls ? (
+        <RuntimeModeSheet
+          onClose={closePicker}
+          onSelect={(mode) => {
+            onRuntimeModeChange(mode);
+            closePicker();
+          }}
+          runtimeMode={runtimeMode}
+          visible={activePicker === "runtime"}
+        />
+      ) : null}
       <ChatModelPickerSheet
         activeModel={activeModel}
         models={models}
@@ -82,6 +86,7 @@ export function ChatControls({
         selectedModel={selectedModel}
         selectedReasoningEffort={effectiveReasoningEffort}
         selectedServiceTier={selectedServiceTier}
+        modelOnly={!showRuntimeControls}
         visible={activePicker === "model"}
       />
     </>

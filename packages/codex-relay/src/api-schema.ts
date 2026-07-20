@@ -119,6 +119,7 @@ export const PushNotificationSettingsResponseSchema = z.object({
 export const CodexModelSchema = z.object({
   id: z.string().min(1),
   model: z.string().min(1),
+  provider: z.enum(["codex", "claude", "cursor"]).optional(),
   displayName: z.string().min(1),
   description: z.string().optional(),
   isDefault: z.boolean().default(false),

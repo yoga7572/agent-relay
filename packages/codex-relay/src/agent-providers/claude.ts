@@ -1,16 +1,19 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { createInterface } from "node:readline";
 import { ThreadSummarySchema, type ThreadSummary } from "../api-schema.js";
 import { relayDebugLog } from "../debug-log.js";
 import {
+  cleanUserMessageText,
+  dedupeConsecutiveHistory,
   firstUserTitle,
   listJsonlFiles,
   listSubdirectories,
   parseJsonLine,
   readNormalizedHistory,
   textFromContentBlocks,
+  watchNormalizedHistory,
   type NormalizedHistoryEntry,
 } from "./session-files.js";
 import {
@@ -19,6 +22,7 @@ import {
   type ProviderRunInput,
   type ProviderThreadHistory,
   type ProviderTurnEmit,
+  type ProviderWatchInput,
 } from "./types.js";
 
 const STREAM_ARGS = [
@@ -35,6 +39,7 @@ const STREAM_ARGS = [
 
 const LIST_DEFAULT_LIMIT = 30;
 const STARTUP_TIMEOUT_MS = 20_000;
+const WATCH_POLL_MS = 250;
 
 type ClaudeChild = {
   child: ChildProcessWithoutNullStreams;
@@ -46,35 +51,79 @@ type ClaudeChild = {
   exited: boolean;
 };
 
-function normalizeClaudeHistoryLine(line: string): NormalizedHistoryEntry | undefined {
+function normalizeClaudeHistoryLine(line: string): NormalizedHistoryEntry[] {
   const record = parseJsonLine(line);
   if (!record) {
-    return undefined;
+    return [];
   }
   const type = record.type;
   if (type !== "user" && type !== "assistant") {
-    return undefined;
+    return [];
   }
   // Sidechain entries belong to subagents, not the main conversation.
   if (record.isSidechain === true) {
-    return undefined;
+    return [];
   }
   const message = record.message;
   if (!message || typeof message !== "object") {
-    return undefined;
-  }
-  const content = textFromContentBlocks((message as Record<string, unknown>).content);
-  if (!content.trim()) {
-    return undefined;
+    return [];
   }
   const createdAt = typeof record.timestamp === "string" ? record.timestamp : undefined;
-  return { role: type, content, createdAt };
+  const rawContent = (message as Record<string, unknown>).content;
+  if (type === "user") {
+    const content = cleanUserMessageText(textFromContentBlocks(rawContent));
+    return content ? [{ role: "user", kind: "chat", content, createdAt }] : [];
+  }
+  if (typeof rawContent === "string") {
+    return rawContent.trim()
+      ? [{ role: "assistant", kind: "chat", content: rawContent.trim(), createdAt }]
+      : [];
+  }
+  if (!Array.isArray(rawContent)) {
+    return [];
+  }
+
+  const entries: NormalizedHistoryEntry[] = [];
+  for (const block of rawContent) {
+    if (!block || typeof block !== "object") {
+      continue;
+    }
+    const item = block as Record<string, unknown>;
+    if (item.type === "text" && typeof item.text === "string" && item.text.trim()) {
+      entries.push({
+        role: "assistant",
+        kind: "chat",
+        content: item.text.trim(),
+        createdAt,
+        state: "completed",
+      });
+    } else if (
+      item.type === "thinking" &&
+      typeof item.thinking === "string" &&
+      item.thinking.trim()
+    ) {
+      entries.push({
+        role: "reasoning",
+        kind: "thinking",
+        content: item.thinking.trim(),
+        createdAt,
+        state: "completed",
+      });
+    } else if (item.type === "tool_use") {
+      const toolEntry = normalizeClaudeToolUse(item, createdAt);
+      if (toolEntry) {
+        entries.push(toolEntry);
+      }
+    }
+  }
+  return entries;
 }
 
 export type ClaudeProviderOptions = {
   binary?: string;
   projectsDir?: string;
   env?: NodeJS.ProcessEnv;
+  watchPollMs?: number;
 };
 
 export class ClaudeProvider implements AgentProvider {
@@ -82,21 +131,22 @@ export class ClaudeProvider implements AgentProvider {
   private readonly binary: string;
   private readonly projectsDir: string;
   private readonly env: NodeJS.ProcessEnv;
+  private readonly watchPollMs: number;
   private readonly children = new Map<string, ClaudeChild>();
+  private readonly watchDisposers = new Set<() => void>();
   private nextEphemeralKey = 0;
 
   constructor(options: ClaudeProviderOptions = {}) {
     this.binary = options.binary ?? process.env.CLAUDE_BIN?.trim() ?? "claude";
     this.projectsDir = options.projectsDir ?? join(homedir(), ".claude", "projects");
     this.env = options.env ?? process.env;
+    this.watchPollMs = options.watchPollMs ?? WATCH_POLL_MS;
   }
 
   async listThreads(limit = LIST_DEFAULT_LIMIT): Promise<ThreadSummary[]> {
     const projectDirs = await listSubdirectories(this.projectsDir);
     const files = (
-      await Promise.all(
-        projectDirs.map((name) => listJsonlFiles(join(this.projectsDir, name))),
-      )
+      await Promise.all(projectDirs.map((name) => listJsonlFiles(join(this.projectsDir, name))))
     ).flat();
     files.sort((a, b) => b.mtimeMs - a.mtimeMs);
 
@@ -143,7 +193,9 @@ export class ClaudeProvider implements AgentProvider {
     if (!path) {
       return undefined;
     }
-    const messages = await readNormalizedHistory(path, normalizeClaudeHistoryLine);
+    const messages = dedupeConsecutiveHistory(
+      await readNormalizedHistory(path, normalizeClaudeHistoryLine),
+    );
     return { messages };
   }
 
@@ -165,6 +217,36 @@ export class ClaudeProvider implements AgentProvider {
       }
     }
     return newest?.path;
+  }
+
+  async watchThread(input: ProviderWatchInput): Promise<(() => void) | undefined> {
+    const path = await this.findTranscript(input.nativeThreadId);
+    if (!path) {
+      return undefined;
+    }
+    const disposeWatch = await watchNormalizedHistory({
+      path,
+      normalize: normalizeClaudeHistoryLine,
+      emit: input.emit,
+      pollMs: this.watchPollMs,
+      onError: (error) => {
+        relayDebugLog("agent_provider.claude.watch_failed", {
+          error: error instanceof Error ? error.message : String(error),
+          nativeThreadId: input.nativeThreadId,
+        });
+      },
+    });
+    let stopped = false;
+    const dispose = () => {
+      if (stopped) {
+        return;
+      }
+      stopped = true;
+      disposeWatch();
+      this.watchDisposers.delete(dispose);
+    };
+    this.watchDisposers.add(dispose);
+    return dispose;
   }
 
   async runTurn(input: ProviderRunInput): Promise<void> {
@@ -264,7 +346,10 @@ export class ClaudeProvider implements AgentProvider {
   }
 
   private attachReader(state: ClaudeChild, initialEmit: ProviderTurnEmit) {
-    const lines = createInterface({ input: state.child.stdout, crlfDelay: Number.POSITIVE_INFINITY });
+    const lines = createInterface({
+      input: state.child.stdout,
+      crlfDelay: Number.POSITIVE_INFINITY,
+    });
     lines.on("line", (line) => {
       const record = parseJsonLine(line);
       if (!record) {
@@ -438,6 +523,9 @@ export class ClaudeProvider implements AgentProvider {
   }
 
   async shutdown(): Promise<void> {
+    for (const dispose of this.watchDisposers) {
+      dispose();
+    }
     for (const state of this.children.values()) {
       state.exited = true;
       try {
@@ -449,6 +537,126 @@ export class ClaudeProvider implements AgentProvider {
     }
     this.children.clear();
   }
+}
+
+function normalizeClaudeToolUse(
+  item: Record<string, unknown>,
+  createdAt: string | undefined,
+): NormalizedHistoryEntry | undefined {
+  const name = typeof item.name === "string" ? item.name : "";
+  if (!name) {
+    return undefined;
+  }
+  const input =
+    item.input && typeof item.input === "object" && !Array.isArray(item.input)
+      ? (item.input as Record<string, unknown>)
+      : {};
+  const path =
+    stringValue(input.file_path) ?? stringValue(input.path) ?? stringValue(input.notebook_path);
+
+  if (name === "Bash") {
+    const command = stringValue(input.command) ?? "Command";
+    return {
+      role: "tool",
+      kind: "commandExecution",
+      content: stringValue(input.description) ?? command,
+      createdAt,
+      state: "completed",
+      details: {
+        command: stringValue(input.description) ?? command,
+        rawCommand: command,
+        provider: "claude",
+        tool: name,
+      },
+    };
+  }
+  if (name === "Read" || name === "Grep" || name === "Glob") {
+    const detail =
+      (path ? basename(path) : undefined) ??
+      stringValue(input.pattern) ??
+      stringValue(input.glob_pattern) ??
+      "search";
+    return claudeActivity("Explored", detail, name, input, createdAt);
+  }
+  if (name === "Task" || name === "Agent") {
+    return {
+      role: "tool",
+      kind: "subagentAction",
+      content: stringValue(input.description) ?? "Claude subagent",
+      createdAt,
+      state: "completed",
+      details: { provider: "claude", tool: name, input },
+    };
+  }
+  if (name === "TodoWrite") {
+    const todos = Array.isArray(input.todos) ? input.todos : [];
+    const content = todos
+      .flatMap((todo) => {
+        if (!todo || typeof todo !== "object") {
+          return [];
+        }
+        const record = todo as Record<string, unknown>;
+        const text = stringValue(record.content);
+        const status = stringValue(record.status);
+        return text ? [`${status === "completed" ? "✓" : "•"} ${text}`] : [];
+      })
+      .join("\n");
+    return {
+      role: "status",
+      kind: "plan",
+      content: content || "Updated task plan",
+      createdAt,
+      state: "completed",
+      details: { provider: "claude", tool: name },
+    };
+  }
+  if (name === "Edit" || name === "Write" || name === "NotebookEdit") {
+    return {
+      role: "tool",
+      kind: "fileChange",
+      content: path ? `Edited ${basename(path)}` : name,
+      createdAt,
+      state: "completed",
+      details: {
+        changes: path ? [{ kind: "modified", path }] : [],
+        provider: "claude",
+        tool: name,
+      },
+    };
+  }
+  if (name === "WebSearch" || name === "WebFetch") {
+    const query = stringValue(input.query) ?? stringValue(input.url) ?? name;
+    return {
+      role: "tool",
+      kind: "webSearch",
+      content: query,
+      createdAt,
+      state: "completed",
+      details: { provider: "claude", query, tool: name },
+    };
+  }
+  return claudeActivity("Called", name, name, input, createdAt);
+}
+
+function claudeActivity(
+  label: string,
+  detail: string,
+  tool: string,
+  input: Record<string, unknown>,
+  createdAt: string | undefined,
+): NormalizedHistoryEntry {
+  return {
+    role: "tool",
+    kind: "toolActivity",
+    content: detail,
+    createdAt,
+    state: "completed",
+    details: { detail, input, label, provider: "claude", tool },
+  };
+}
+
+function stringValue(value: unknown): string | undefined {
+  return typeof value === "string" && value.trim() ? value.trim() : undefined;
 }
 
 function safeJsonPreview(value: unknown): string {

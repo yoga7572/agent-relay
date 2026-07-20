@@ -123,17 +123,106 @@ describe("ClaudeProvider session store", () => {
     expect(history?.messages).toEqual([
       {
         role: "user",
+        kind: "chat",
         content: "帮我修一个 bug",
         createdAt: "2026-07-20T02:00:00.000Z",
       },
       {
         role: "assistant",
+        kind: "chat",
         content: "好的，我看看。",
         createdAt: "2026-07-20T02:00:05.000Z",
+        state: "completed",
       },
     ]);
     expect(await provider.readThreadHistory("missing")).toBeUndefined();
     expect(await provider.readThreadHistory("../escape")).toBeUndefined();
+  });
+
+  it("maps Claude Code thinking, tools, subagents, plans, and visible text", async () => {
+    const projectsDir = await makeTempDir("claude-visible-");
+    const projectDir = join(projectsDir, "-Users-me-repo");
+    await mkdir(projectDir, { recursive: true });
+    await writeFile(
+      join(projectDir, "claude-visible.jsonl"),
+      [
+        JSON.stringify({
+          type: "assistant",
+          timestamp: "2026-07-20T10:00:00.000Z",
+          message: {
+            content: [
+              { type: "thinking", thinking: "Need to inspect the repository." },
+              { type: "tool_use", name: "Read", input: { file_path: "/tmp/CLAUDE.md" } },
+              {
+                type: "tool_use",
+                name: "Bash",
+                input: { command: "git status", description: "Check git state" },
+              },
+              {
+                type: "tool_use",
+                name: "Task",
+                input: { description: "审计服务", prompt: "inspect" },
+              },
+              {
+                type: "tool_use",
+                name: "TodoWrite",
+                input: { todos: [{ content: "运行测试", status: "in_progress" }] },
+              },
+              { type: "text", text: "Claude 可见正文。" },
+            ],
+          },
+        }),
+        "",
+      ].join("\n"),
+    );
+
+    const provider = new ClaudeProvider({ projectsDir });
+    const history = await provider.readThreadHistory("claude-visible");
+    expect(
+      history?.messages.map(({ role, kind, content, details }) => ({
+        role,
+        kind,
+        content,
+        label: details?.label,
+      })),
+    ).toEqual([
+      {
+        role: "reasoning",
+        kind: "thinking",
+        content: "Need to inspect the repository.",
+        label: undefined,
+      },
+      {
+        role: "tool",
+        kind: "toolActivity",
+        content: "CLAUDE.md",
+        label: "Explored",
+      },
+      {
+        role: "tool",
+        kind: "commandExecution",
+        content: "Check git state",
+        label: undefined,
+      },
+      {
+        role: "tool",
+        kind: "subagentAction",
+        content: "审计服务",
+        label: undefined,
+      },
+      {
+        role: "status",
+        kind: "plan",
+        content: "• 运行测试",
+        label: undefined,
+      },
+      {
+        role: "assistant",
+        kind: "chat",
+        content: "Claude 可见正文。",
+        label: undefined,
+      },
+    ]);
   });
 });
 
@@ -517,6 +606,34 @@ describe("agent provider app integration", () => {
         message.role === "assistant" && message.content === "你好，世界",
     );
     expect(assistant).toBeDefined();
+  });
+
+  it("passes the selected model and Skills to external providers", async () => {
+    let captured: ProviderRunInput | undefined;
+    const provider = createFakeProvider("claude", (input) => {
+      captured = input;
+      input.emit({ type: "turn.completed", result: "done" });
+    });
+    const app = createApp({ agentProviders: [provider] });
+    const skillPath = "/tmp/skills/review/SKILL.md";
+
+    const response = await app.request("/v1/threads/claude:disk-1/runs/stream", {
+      method: "POST",
+      body: JSON.stringify({
+        model: "opus",
+        prompt: `Please inspect this code\n\n[$review](${skillPath})`,
+        skills: [{ name: "review", path: skillPath }],
+      }),
+      headers: { "content-type": "application/json" },
+    });
+    const sse = await response.text();
+
+    expect(response.status).toBe(200);
+    expect(captured?.model).toBe("opus");
+    expect(captured?.prompt).toContain("<agent_relay_skills>");
+    expect(captured?.prompt).toContain(`$review: read and follow ${skillPath}`);
+    expect(sse).toContain("Please inspect this code");
+    expect(sse).not.toContain("agent_relay_skills");
   });
 
   it("passively mirrors provider-owned transcript messages over SSE", async () => {

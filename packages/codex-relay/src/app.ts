@@ -522,6 +522,24 @@ export function createApp(options: AppOptions = {}) {
     return nextId;
   };
 
+  const externalProviderPrompt = (prompt: string, skills: PromptSkill[]): string => {
+    const cleanPrompt = stripPromptSkillMentions(prompt, skills);
+    if (skills.length === 0) {
+      return cleanPrompt;
+    }
+    const skillInstructions = skills.map(
+      (skill) => `- $${skill.name}: read and follow ${skill.path}`,
+    );
+    return [
+      cleanPrompt,
+      "",
+      "<agent_relay_skills>",
+      "Before acting, read the selected SKILL.md files and follow their instructions:",
+      ...skillInstructions,
+      "</agent_relay_skills>",
+    ].join("\n");
+  };
+
   const runExternalProviderPromptStreamed = async (input: {
     controller: ReadableStreamDefaultController<Uint8Array>;
     encoder: TextEncoder;
@@ -529,22 +547,25 @@ export function createApp(options: AppOptions = {}) {
     provider: AgentProvider;
     nativeThreadId: string;
     secureSession?: SecureSessionHandle;
+    skills: PromptSkill[];
     threadId: string;
     model?: string;
     workspacePath: string;
   }): Promise<void> => {
     let activeThreadId = input.threadId;
     let assistantMessage: ChatMessage | undefined;
+    const displayPrompt = stripPromptSkillMentions(input.prompt, input.skills);
     try {
       const userMessage = appendMessage(messagesByThreadId, activeThreadId, {
         role: "user",
-        content: input.prompt,
+        content: displayPrompt,
       });
       let threadSummary = updateThread(threads, messagesByThreadId, activeThreadId, {
         state: "running",
-        lastPrompt: input.prompt,
+        lastPrompt: displayPrompt,
         lastError: undefined,
-        title: maybeReplaceDefaultTitle(threads.get(activeThreadId)?.title, input.prompt),
+        model: input.model,
+        title: maybeReplaceDefaultTitle(threads.get(activeThreadId)?.title, displayPrompt),
       });
       sendSse(input.controller, input.encoder, input.secureSession, {
         type: "thread.message.created",
@@ -570,7 +591,7 @@ export function createApp(options: AppOptions = {}) {
       let finalResult = "";
       await input.provider.runTurn({
         nativeThreadId: input.nativeThreadId,
-        prompt: input.prompt,
+        prompt: externalProviderPrompt(input.prompt, input.skills),
         workspacePath: input.workspacePath,
         model: input.model,
         emit: (event) => {
@@ -1635,14 +1656,18 @@ export function createApp(options: AppOptions = {}) {
         c,
         options.pairing,
         secureSessionsByTokenHash,
-        ListModelsResponseSchema.parse({ models: models.map(mapAppServerModel) }),
+        ListModelsResponseSchema.parse({
+          models: [...models.map(mapAppServerModel), ...externalProviderModels()],
+        }),
       );
     } catch {
       return secureJson(
         c,
         options.pairing,
         secureSessionsByTokenHash,
-        ListModelsResponseSchema.parse({ models: fallbackModels().map(mapAppServerModel) }),
+        ListModelsResponseSchema.parse({
+          models: [...fallbackModels().map(mapAppServerModel), ...externalProviderModels()],
+        }),
       );
     }
   });
@@ -3243,6 +3268,7 @@ export function createApp(options: AppOptions = {}) {
             provider,
             nativeThreadId,
             secureSession,
+            skills: parsedRequest.data.skills ?? [],
             threadId,
             model: parsedRequest.data.model ?? providerThread.model,
             workspacePath: providerThread.cwd ?? workspacePath,
@@ -7637,6 +7663,7 @@ function mapAppServerModel(model: AppServerModel) {
   return {
     id: model.id,
     model: model.model,
+    provider: "codex" as const,
     displayName: model.displayName,
     description: model.description,
     isDefault: Boolean(model.isDefault),
@@ -7647,6 +7674,62 @@ function mapAppServerModel(model: AppServerModel) {
     reasoningEffortOptions,
     serviceTiers,
   };
+}
+
+function externalProviderModels() {
+  return [
+    {
+      id: "claude:fable",
+      model: "fable",
+      provider: "claude" as const,
+      displayName: "Claude Fable",
+      description: "Latest Claude Fable model",
+      isDefault: true,
+    },
+    {
+      id: "claude:opus",
+      model: "opus",
+      provider: "claude" as const,
+      displayName: "Claude Opus",
+      description: "Claude Opus alias from the local Claude Code CLI",
+    },
+    {
+      id: "claude:sonnet",
+      model: "sonnet",
+      provider: "claude" as const,
+      displayName: "Claude Sonnet",
+      description: "Claude Sonnet alias from the local Claude Code CLI",
+    },
+    {
+      id: "claude:haiku",
+      model: "haiku",
+      provider: "claude" as const,
+      displayName: "Claude Haiku",
+      description: "Claude Haiku alias from the local Claude Code CLI",
+    },
+    {
+      id: "cursor:gpt-5.6-sol-max",
+      model: "gpt-5.6-sol-max",
+      provider: "cursor" as const,
+      displayName: "GPT-5.6 Sol 1M Max",
+      description: "Cursor GPT-5.6 Sol with maximum context and reasoning",
+      isDefault: true,
+    },
+    {
+      id: "cursor:composer-2.5-fast",
+      model: "composer-2.5-fast",
+      provider: "cursor" as const,
+      displayName: "Composer 2.5 Fast",
+      description: "Cursor Composer fast model",
+    },
+    {
+      id: "cursor:claude-fable-5-thinking-max",
+      model: "claude-fable-5-thinking-max",
+      provider: "cursor" as const,
+      displayName: "Claude Fable 5 Thinking Max",
+      description: "Claude Fable through Cursor",
+    },
+  ];
 }
 
 function normalizeRateLimitBuckets(rateLimits: AppServerRateLimits) {

@@ -38,6 +38,18 @@ export async function listAvailableSkills(
       maxDepth: 4,
     },
     {
+      path: join(workspacePath, ".claude", "skills"),
+      source: "workspace",
+      sourceLabel: `${basename(workspacePath) || "workspace"} · Claude`,
+      maxDepth: 4,
+    },
+    {
+      path: join(workspacePath, ".cursor", "skills"),
+      source: "workspace",
+      sourceLabel: `${basename(workspacePath) || "workspace"} · Cursor`,
+      maxDepth: 4,
+    },
+    {
       path: join(homePath, ".agents", "skills"),
       source: "personal",
       sourceLabel: "personal",
@@ -47,6 +59,18 @@ export async function listAvailableSkills(
       path: join(codexHome, "skills"),
       source: "personal",
       sourceLabel: "personal",
+      maxDepth: 5,
+    },
+    {
+      path: join(homePath, ".claude", "skills"),
+      source: "personal",
+      sourceLabel: "Claude",
+      maxDepth: 5,
+    },
+    {
+      path: join(homePath, ".cursor", "skills"),
+      source: "personal",
+      sourceLabel: "Cursor",
       maxDepth: 5,
     },
     {

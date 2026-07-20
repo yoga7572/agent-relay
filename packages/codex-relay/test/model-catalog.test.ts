@@ -45,10 +45,14 @@ describe("model catalog", () => {
 
     const response = await app.request("/v1/models");
     const body = await response.json();
+    const codexModels = body.models.filter(
+      (entry: { provider?: string }) => (entry.provider ?? "codex") === "codex",
+    );
 
     expect(response.status).toBe(200);
-    expect(body.models).toHaveLength(3);
-    expect(body.models[0]).toMatchObject({
+    expect(codexModels).toHaveLength(3);
+    expect(codexModels[0]).toMatchObject({
+      provider: "codex",
       model: "gpt-5.6-sol",
       defaultReasoningEffort: "low",
       supportedReasoningEfforts: ["low", "medium", "high", "xhigh", "max", "ultra"],
@@ -61,13 +65,23 @@ describe("model catalog", () => {
         { reasoningEffort: "ultra", description: "ultra description" },
       ],
     });
-    expect(body.models[2]).toMatchObject({
+    expect(codexModels[2]).toMatchObject({
       model: "gpt-5.6-luna",
       supportedReasoningEfforts: ["low", "medium", "high", "xhigh", "max", "future"],
       reasoningEffortOptions: expect.arrayContaining([
         { reasoningEffort: "future", description: "future description" },
       ]),
     });
+    expect(body.models).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ provider: "claude", model: "fable", isDefault: true }),
+        expect.objectContaining({
+          provider: "cursor",
+          model: "gpt-5.6-sol-max",
+          isDefault: true,
+        }),
+      ]),
+    );
   });
 });
 

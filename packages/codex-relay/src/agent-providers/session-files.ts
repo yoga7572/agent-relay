@@ -81,6 +81,84 @@ export async function readNormalizedHistory(
   return entries;
 }
 
+export async function watchNormalizedHistory(input: {
+  path: string;
+  normalize: JsonlLineNormalizer;
+  emit: (entry: NormalizedHistoryEntry) => void;
+  onError?: (error: unknown) => void;
+  pollMs?: number;
+}): Promise<() => void> {
+  let fileInfo = await stat(input.path);
+  let offset = fileInfo.size;
+  let inode = fileInfo.ino;
+  let pending = "";
+  let polling = false;
+  let stopped = false;
+  const history = dedupeConsecutiveHistory(
+    await readNormalizedHistory(input.path, input.normalize),
+  );
+  let previous = history.at(-1);
+
+  const poll = async () => {
+    if (polling || stopped) {
+      return;
+    }
+    polling = true;
+    try {
+      fileInfo = await stat(input.path);
+      if (fileInfo.ino !== inode || fileInfo.size < offset) {
+        inode = fileInfo.ino;
+        offset = 0;
+        pending = "";
+        previous = undefined;
+      }
+      if (fileInfo.size === offset) {
+        return;
+      }
+
+      const appended = await readUtf8Range(input.path, offset, fileInfo.size - 1);
+      offset = fileInfo.size;
+      const lines = `${pending}${appended}`.split("\n");
+      pending = lines.pop() ?? "";
+      if (pending && parseJsonLine(pending)) {
+        lines.push(pending);
+        pending = "";
+      }
+
+      for (const line of lines) {
+        for (const message of normalizedEntries(input.normalize(line))) {
+          if (
+            message.role === "user" &&
+            previous?.role === message.role &&
+            previous.content === message.content
+          ) {
+            continue;
+          }
+          previous = message;
+          input.emit(message);
+        }
+      }
+    } catch (error) {
+      input.onError?.(error);
+    } finally {
+      polling = false;
+    }
+  };
+
+  const timer = setInterval(() => {
+    void poll();
+  }, input.pollMs ?? 250);
+  const dispose = () => {
+    if (stopped) {
+      return;
+    }
+    stopped = true;
+    clearInterval(timer);
+  };
+  void poll();
+  return dispose;
+}
+
 /**
  * Strips system-injected wrappers (Cursor's <user_query>/<timestamp>/... tags,
  * [Image] placeholders) while preserving the user's message formatting.
@@ -165,6 +243,15 @@ export function normalizedEntries(
     return [];
   }
   return Array.isArray(result) ? result : [result];
+}
+
+async function readUtf8Range(path: string, start: number, end: number): Promise<string> {
+  let result = "";
+  const stream = createReadStream(path, { encoding: "utf8", start, end });
+  for await (const chunk of stream) {
+    result += chunk;
+  }
+  return result;
 }
 
 export type SessionFileEntry = {

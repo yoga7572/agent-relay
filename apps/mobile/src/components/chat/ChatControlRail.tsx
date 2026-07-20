@@ -19,20 +19,22 @@ export function ChatControlRail({
   modelDisabled: boolean;
   modelLabel: string;
   onModelPress: () => void;
-  onRuntimePress: () => void;
-  runtimeOption: RuntimePickerOption;
+  onRuntimePress?: () => void;
+  runtimeOption?: RuntimePickerOption;
 }) {
   return (
     <View style={styles.container}>
       <View style={styles.controlRail}>
-        <ControlPillButton
-          accessibilityLabel={`Runtime mode ${runtimeOption.compactLabel}`}
-          icon={runtimeOption.icon}
-          label={runtimeOption.compactLabel}
-          onPress={onRuntimePress}
-          style={styles.runtimeButton}
-          tintColor={runtimeOption.iconTintColor}
-        />
+        {runtimeOption && onRuntimePress ? (
+          <ControlPillButton
+            accessibilityLabel={`Runtime mode ${runtimeOption.compactLabel}`}
+            icon={runtimeOption.icon}
+            label={runtimeOption.compactLabel}
+            onPress={onRuntimePress}
+            style={styles.runtimeButton}
+            tintColor={runtimeOption.iconTintColor}
+          />
+        ) : null}
         <ControlPillButton
           accessibilityLabel={`Model ${modelLabel}`}
           disabled={modelDisabled}

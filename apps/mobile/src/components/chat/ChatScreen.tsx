@@ -137,7 +137,6 @@ import {
 import { addWorkspacePreviewTab } from "@/state/workspace-preview-store";
 
 import { ChatControls } from "./ChatControls";
-import { ProviderBadge } from "./ProviderBadge";
 import { providerFromThreadId } from "@/lib/agent-provider";
 import {
   modelForSelection,
@@ -205,6 +204,9 @@ export function ChatScreen({ initialPairingUrl }: ChatScreenProps = {}) {
   const [optimisticRuntimePreferences, setOptimisticRuntimePreferences] = useState<
     RuntimePreferences | undefined
   >(undefined);
+  const [providerModelByThreadId, setProviderModelByThreadId] = useState<Record<string, string>>(
+    {},
+  );
   const [markdownPreviewTarget, setMarkdownPreviewTarget] = useState<
     WorkspaceMarkdownPreviewTarget | undefined
   >(undefined);
@@ -475,6 +477,10 @@ export function ChatScreen({ initialPairingUrl }: ChatScreenProps = {}) {
     activeThread?.provider ??
     (activeThreadId ? providerFromThreadId(activeThreadId) : undefined) ??
     "codex";
+  const activeModels = useMemo(
+    () => models.filter((model) => (model.provider ?? "codex") === activeProvider),
+    [activeProvider, models],
+  );
   const isRunningAppThread = activeThread?.source === "app" && activeThread.state === "running";
   const activeWorkspacePath = activeThread?.cwd ?? workspacePath;
   const skillsQuery = useQuery({
@@ -500,7 +506,12 @@ export function ChatScreen({ initialPairingUrl }: ChatScreenProps = {}) {
     ),
   );
   const runtimeMode = activeRuntimePreferences.runtimeMode;
-  const selectedModel = activeRuntimePreferences.model;
+  const selectedModel =
+    activeProvider === "codex"
+      ? activeRuntimePreferences.model
+      : (providerModelByThreadId[composerThreadKey(activeThreadId)] ??
+        activeThread?.model ??
+        activeModels.find((model) => model.isDefault)?.model);
   const selectedServiceTier = activeRuntimePreferences.serviceTier;
   const selectedReasoningEffort = activeRuntimePreferences.reasoningEffort;
   const changeCollaborationMode = useCallback(
@@ -938,10 +949,7 @@ export function ChatScreen({ initialPairingUrl }: ChatScreenProps = {}) {
 
   const attachProviderMirrorStream = useCallback(
     (threadId: string) => {
-      if (
-        mirroredProviderThreadIdRef.current === threadId &&
-        closeStreamRef.current
-      ) {
+      if (mirroredProviderThreadIdRef.current === threadId && closeStreamRef.current) {
         return;
       }
       detachCurrentStream();
@@ -996,14 +1004,13 @@ export function ChatScreen({ initialPairingUrl }: ChatScreenProps = {}) {
     clearThreadStreamReconnectRequest(threadStreamReconnectRequest.requestId);
     const reconnectThreadId = threadStreamReconnectRequest.threadId;
     const reconnectThread =
-      activeThreadId === reconnectThreadId
-        ? activeThread
-        : threadsById[reconnectThreadId];
+      activeThreadId === reconnectThreadId ? activeThread : threadsById[reconnectThreadId];
     const reconnectProvider =
-      reconnectThread?.provider ??
-      providerFromThreadId(reconnectThreadId) ??
-      "codex";
-    if (reconnectProvider === "cursor" && reconnectThread?.state !== "running") {
+      reconnectThread?.provider ?? providerFromThreadId(reconnectThreadId) ?? "codex";
+    if (
+      (reconnectProvider === "cursor" || reconnectProvider === "claude") &&
+      reconnectThread?.state !== "running"
+    ) {
       attachProviderMirrorStream(reconnectThreadId);
       return;
     }
@@ -1020,7 +1027,7 @@ export function ChatScreen({ initialPairingUrl }: ChatScreenProps = {}) {
   useEffect(() => {
     if (
       !activeThreadId ||
-      activeProvider !== "cursor" ||
+      (activeProvider !== "cursor" && activeProvider !== "claude") ||
       activeThread?.state === "running" ||
       connection !== "connected"
     ) {
@@ -2043,6 +2050,15 @@ export function ChatScreen({ initialPairingUrl }: ChatScreenProps = {}) {
   }
 
   function currentRuntimePreferences(): RuntimePreferences {
+    if (activeProvider !== "codex") {
+      return {
+        runtimeMode: "default",
+        model:
+          providerModelByThreadId[composerThreadKey(activeThreadId)] ??
+          activeThread?.model ??
+          activeModels.find((model) => model.isDefault)?.model,
+      };
+    }
     const thread = activeThread;
     const targetWorkspacePath = thread?.cwd ?? workspacePath;
     const stagedPreferences = runtimePreferencesCoordinator.current(targetWorkspacePath ?? "");
@@ -2126,6 +2142,11 @@ export function ChatScreen({ initialPairingUrl }: ChatScreenProps = {}) {
   }
 
   function changeSelectedModel(model: string, reasoningEffort?: ReasoningEffort) {
+    if (activeProvider !== "codex") {
+      const key = composerThreadKey(activeThreadId);
+      setProviderModelByThreadId((current) => ({ ...current, [key]: model }));
+      return;
+    }
     const currentPreferences = currentRuntimePreferences();
     const serviceTier = serviceTierForModel(model, currentPreferences.serviceTier);
     commitRuntimePreferences({
@@ -2305,21 +2326,18 @@ export function ChatScreen({ initialPairingUrl }: ChatScreenProps = {}) {
       collaborationMode={collaborationMode}
       composerFocusRequestKey={composerFocusRequestKey}
       composerFooter={
-        activeProvider === "codex" ? (
-          <ChatControls
-            models={models}
-            runtimeMode={runtimeMode}
-            selectedReasoningEffort={selectedReasoningEffort}
-            selectedServiceTier={selectedServiceTier}
-            selectedModel={selectedModel}
-            onRuntimeModeChange={changeRuntimeMode}
-            onSelectedReasoningEffortChange={changeSelectedReasoningEffort}
-            onSelectedServiceTierChange={changeSelectedServiceTier}
-            onSelectedModelChange={changeSelectedModel}
-          />
-        ) : (
-          <ProviderBadge provider={activeProvider} />
-        )
+        <ChatControls
+          models={activeModels}
+          runtimeMode={runtimeMode}
+          selectedReasoningEffort={activeProvider === "codex" ? selectedReasoningEffort : undefined}
+          selectedServiceTier={activeProvider === "codex" ? selectedServiceTier : undefined}
+          selectedModel={selectedModel}
+          showRuntimeControls={activeProvider === "codex"}
+          onRuntimeModeChange={changeRuntimeMode}
+          onSelectedReasoningEffortChange={changeSelectedReasoningEffort}
+          onSelectedServiceTierChange={changeSelectedServiceTier}
+          onSelectedModelChange={changeSelectedModel}
+        />
       }
       contextWindowUsage={contextWindowUsage}
       goal={activeThread?.goal ?? null}

@@ -12,6 +12,8 @@ Fork 目标：在 Codex Relay 的既有会话协议上，把 Claude Code 与 Cur
   - `session-files.ts` — 扫 `~/.claude/projects` 与 `~/.cursor/projects` 的 JSONL 会话仓（跨项目去重、剥离 `<timestamp>`/`<user_query>` 等系统包装、合并 Cursor 重试产生的连续重复用户消息）。
 - **新会话**：`POST /v1/threads {provider: "claude"}` 先建 `claude:pending-<uuid>` 占位；首条 turn 里 CLI 吐出原生 session id 后服务端原位换 id（复用 codex 本地线程同款 id 交换机制）。
 - **schema**：`ThreadSummary.provider?` / `CreateThreadRequest.provider?`（不传 = codex，向后兼容）。
+- **模型目录**：`GET /v1/models` 返回带 `provider` 的统一目录。Codex 仍以 app-server `model/list` 为权威；Claude 暴露 CLI 官方 alias（fable/opus/sonnet/haiku）；Cursor 暴露当前产品用的 GPT-5.6 Sol / Composer / Claude Fable 选项。手机按当前 thread provider 过滤，非 Codex 只显示模型选择，不显示 Codex runtime/Power 控件。
+- **Skills**：统一扫描 workspace/personal 的 `.agents/skills`、`.codex/skills`、`.claude/skills`、`.cursor/skills`。Codex 继续传结构化 skill input；Claude/Cursor turn 会收到显式 SKILL.md 路径指令并先读取选中的技能。
 
 ## 移动端
 
@@ -19,6 +21,7 @@ Fork 目标：在 Codex Relay 的既有会话协议上，把 Claude Code 与 Cur
 - 抽屉线程行对非 codex 线程显示着色 provider 标签。
 - 非 codex 线程的 composer 隐藏模型/推理档/runtime 控件，换成 `ProviderBadge`。
 - 打开任意 idle Cursor 线程时自动挂接被动镜像 SSE；镜像连接不把线程伪装成 running，也不触发 Codex 的 turn-terminal/queue 生命周期。切线程、App 退后台或从手机发起新 turn 时自动释放。
+- Claude Code 线程同样自动挂接 transcript 增量镜像，并把 thinking/text/Bash/Read/Edit/Task/TodoWrite 映射到手机已有的结构化消息卡。
 
 ## 已验证（2026-07-20）
 
@@ -35,3 +38,7 @@ Fork 目标：在 Codex Relay 的既有会话协议上，把 Claude Code 与 Cur
 3. Cursor headless 无审批门（CLI 限制，上游一致）。
 4. 运行中 provider 线程不支持中途 queue 输入（codex 独有能力）。
 5. Cursor IDE → 手机现为实时只读镜像；手机 → 当前已打开的 Cursor Window 不能注入同一条运行中 turn（Cursor 尚无公开 IDE attach/steer API）。手机发消息仍走 `cursor-agent --resume`，属于同一持久会话但不是同一 IDE 进程。
+
+## 进程持久化 / tmux
+
+当前 relay **不是 tmux 架构**：服务端是 Node `--bg` 进程，Codex 走 app-server 协议，Claude 走双向 stream-json 子进程，Cursor 走一次性 stream-json 子进程。tmux 不应替代这些结构化协议，否则审批、delta、tool event 会退化成终端字符抓取。后续若需要“relay 重启时当前 turn 也不丢”，tmux 只作为可选进程宿主，外层仍需 pipe/socket sidecar 把结构化事件接回 relay；Mac 登录自启和 crash restart 更适合由系统服务管理器承担。

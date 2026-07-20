@@ -610,6 +610,49 @@ describe("Codex Relay server routes", () => {
     );
   });
 
+  it("discovers Claude and Cursor workspace Skills", async () => {
+    const workspacePath = await mkdtemp(join(tmpdir(), "codex-relay-provider-skills-"));
+    const providerSkills = [
+      { directory: ".claude", name: "claude-review", heading: "Claude Review" },
+      { directory: ".cursor", name: "cursor-review", heading: "Cursor Review" },
+    ];
+    for (const skill of providerSkills) {
+      const skillDirectory = join(workspacePath, skill.directory, "skills", skill.name);
+      await mkdir(skillDirectory, { recursive: true });
+      await writeFile(
+        join(skillDirectory, "SKILL.md"),
+        [
+          "---",
+          `name: ${skill.name}`,
+          `description: ${skill.heading} instructions.`,
+          "---",
+          "",
+          `# ${skill.heading}`,
+        ].join("\n"),
+      );
+    }
+    const app = createApp({ codex: createMockCodex(), workspacePath });
+
+    const response = await app.request("/v1/skills");
+    const body = await response.json();
+
+    expect(response.status).toBe(200);
+    expect(body.skills).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          name: "claude-review",
+          source: "workspace",
+          sourceLabel: `${basename(workspacePath)} · Claude`,
+        }),
+        expect.objectContaining({
+          name: "cursor-review",
+          source: "workspace",
+          sourceLabel: `${basename(workspacePath)} · Cursor`,
+        }),
+      ]),
+    );
+  });
+
   it("lists workspace skills from symlinked skill directories", async () => {
     const workspacePath = await mkdtemp(join(tmpdir(), "codex-relay-workspace-"));
     const vendorPath = await mkdtemp(join(tmpdir(), "codex-relay-vendor-skills-"));
