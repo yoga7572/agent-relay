@@ -214,16 +214,24 @@ import {
   summarizeFileChanges,
   compactStringList,
 } from "./message-content.js";
+import { apiError, errorMessage, validationError } from "./http-errors.js";
+import { startWebPreviewTargetMonitor } from "./web-preview.js";
 
 const defaultCodexModel = "gpt-5.5";
 const requirePackage = createRequire(import.meta.url);
 const relayPackage = requirePackage("../package.json") as { version: string };
 const collaborationModeTemplateNames = ["default", "execute", "pair_programming", "plan"] as const;
 const knownCollaborationModeNames = "Default and Plan";
+
+function readCollaborationModeTemplate(name: (typeof collaborationModeTemplateNames)[number]) {
+  return readFileSync(new URL(`./collaboration-mode-templates/${name}.md`, import.meta.url), "utf8")
+    .replaceAll("{{KNOWN_MODE_NAMES}}", knownCollaborationModeNames)
+    .trim();
+}
+
 const collaborationModeTemplates = Object.fromEntries(
   collaborationModeTemplateNames.map((name) => [name, readCollaborationModeTemplate(name)]),
 ) as Record<(typeof collaborationModeTemplateNames)[number], string>;
-const defaultWebPreviewPorts = [3000, 3001, 5173, 4173, 8080, 19006];
 
 type AppOptions = {
   agentProviders?: AgentProvider[];
@@ -6055,135 +6063,6 @@ function isClosedStreamControllerError(error: unknown) {
   );
 }
 
-function startWebPreviewTargetMonitor({
-  bridgeUrl,
-  send,
-}: {
-  bridgeUrl: string;
-  send: (target: WebPreviewTarget) => void;
-}) {
-  const urls = webPreviewCandidateUrls(bridgeUrl);
-  const seenUrls = new Set<string>();
-  let stopped = false;
-
-  async function scan() {
-    if (stopped) {
-      return;
-    }
-
-    const targets = await detectWebPreviewTargets(urls);
-    for (const target of targets) {
-      if (stopped || seenUrls.has(target.url)) {
-        continue;
-      }
-
-      seenUrls.add(target.url);
-      try {
-        send(target);
-      } catch {
-        stopped = true;
-        return;
-      }
-    }
-  }
-
-  void scan();
-  const interval = setInterval(() => void scan(), 1500);
-
-  return () => {
-    stopped = true;
-    clearInterval(interval);
-  };
-}
-
-function webPreviewCandidateUrls(bridgeUrl: string) {
-  const bridge = new URL(bridgeUrl);
-  const bridgePort = Number(bridge.port);
-  return webPreviewCandidatePorts()
-    .filter((port) => port !== bridgePort)
-    .map((port) => {
-      const url = new URL(bridge.toString());
-      url.port = String(port);
-      url.pathname = "/";
-      url.search = "";
-      url.hash = "";
-      return url.toString().replace(/\/$/, "");
-    });
-}
-
-function webPreviewCandidatePorts() {
-  const configured = process.env.CODEX_RELAY_WEB_PREVIEW_PORTS;
-  if (!configured) {
-    return defaultWebPreviewPorts;
-  }
-
-  const ports = configured
-    .split(",")
-    .map((value) => Number(value.trim()))
-    .filter((port) => Number.isInteger(port) && port > 0 && port < 65536);
-  return ports.length > 0 ? ports : defaultWebPreviewPorts;
-}
-
-function readCollaborationModeTemplate(name: (typeof collaborationModeTemplateNames)[number]) {
-  return readFileSync(new URL(`./collaboration-mode-templates/${name}.md`, import.meta.url), "utf8")
-    .replaceAll("{{KNOWN_MODE_NAMES}}", knownCollaborationModeNames)
-    .trim();
-}
-
-async function detectWebPreviewTargets(urls: string[]) {
-  const targets = await Promise.all(urls.map((url) => probeWebPreviewTarget(url)));
-  return targets.filter((target): target is WebPreviewTarget => Boolean(target));
-}
-
-async function probeWebPreviewTarget(url: string): Promise<WebPreviewTarget | undefined> {
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 700);
-
-  try {
-    const response = await fetch(url, { signal: controller.signal });
-    if (!response.ok) {
-      return undefined;
-    }
-
-    const contentType = response.headers.get("content-type") ?? "";
-    const text = await response.text();
-    if (!contentType.includes("text/html") && !looksLikeHtml(text)) {
-      return undefined;
-    }
-
-    return {
-      kind: "web",
-      url,
-      port: Number(new URL(url).port),
-      label: webPreviewLabel(text),
-      source: "detected-port",
-      confidence: "high",
-      detectedAt: new Date().toISOString(),
-    };
-  } catch {
-    return undefined;
-  } finally {
-    clearTimeout(timeout);
-  }
-}
-
-function looksLikeHtml(value: string) {
-  return /^\s*(<!doctype html|<html[\s>])/i.test(value);
-}
-
-function webPreviewLabel(html: string) {
-  if (html.includes("/@vite/client")) {
-    return "Vite";
-  }
-  if (html.includes("__next")) {
-    return "Next.js";
-  }
-  if (html.includes("expo-router") || html.includes("Expo")) {
-    return "Expo";
-  }
-  return "Web preview";
-}
-
 function titleFromPrompt(prompt: string | undefined) {
   if (!prompt) {
     return undefined;
@@ -7890,26 +7769,4 @@ function planString(record: Record<string, unknown> | undefined, keys: string[])
 function meaningfulPlanText(value: string) {
   const text = (proposedPlanContent(value) ?? value).trim();
   return text && text.toLowerCase() !== "plan" ? text : undefined;
-}
-
-function validationError(error: z.ZodError): ErrorResponse {
-  return apiError(
-    "invalid_request",
-    "Request body did not match the Codex Relay API schema.",
-    error.issues.map((issue) => `${issue.path.join(".") || "body"}: ${issue.message}`),
-  );
-}
-
-function apiError(code: string, message: string, issues?: string[]): ErrorResponse {
-  return {
-    error: {
-      code,
-      message,
-      issues,
-    },
-  };
-}
-
-function errorMessage(error: unknown) {
-  return error instanceof Error ? error.message : "Codex run failed.";
 }
