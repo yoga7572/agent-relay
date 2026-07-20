@@ -471,6 +471,11 @@ export default function SettingsScreen() {
               {hasPairedSession ? (
                 <>
                   <InfoLine label="Server" value={compactServer(serverUrl)} />
+                  {connection === "offline" ? (
+                    <ThemedText type="small" style={styles.serverAddressWarning}>
+                      ACTIVE is unreachable. Choose a Tailscale address below and tap USE.
+                    </ThemedText>
+                  ) : null}
                   <View style={styles.serverAddressList}>
                     {serverUrlCandidates.map((candidate) => {
                       const isSelected = candidate.url === serverUrl;
@@ -1376,6 +1381,11 @@ const styles = StyleSheet.create({
   unpairedCopy: {
     fontSize: 13,
     lineHeight: 18,
+  },
+  serverAddressWarning: {
+    color: "#f2b84b",
+    fontSize: 12,
+    lineHeight: 17,
   },
   connectionBadge: {
     backgroundColor: "rgba(255, 255, 255, 0.06)",
