@@ -20,6 +20,7 @@ import {
 import {
   prefixedThreadId,
   type AgentProvider,
+  type ProviderHookEvent,
   type ProviderRunInput,
   type ProviderThreadHistory,
   type ProviderTurnEmit,
@@ -28,6 +29,27 @@ import {
 
 const LIST_DEFAULT_LIMIT = 30;
 const WATCH_POLL_MS = 250;
+/** Hook-reported "running" decays after this long without a stop event. */
+const HOOK_ACTIVITY_TTL_MS = 30 * 60 * 1000;
+/** Hook events that mean the IDE agent loop is actively producing output. */
+const HOOK_RUNNING_EVENTS = new Set([
+  "sessionStart",
+  "beforeSubmitPrompt",
+  "preToolUse",
+  "postToolUse",
+  "postToolUseFailure",
+  "beforeShellExecution",
+  "afterShellExecution",
+  "beforeMCPExecution",
+  "afterMCPExecution",
+  "beforeReadFile",
+  "afterFileEdit",
+  "afterAgentResponse",
+  "afterAgentThought",
+  "subagentStart",
+  "subagentStop",
+]);
+const HOOK_IDLE_EVENTS = new Set(["stop", "sessionEnd"]);
 const SYNTHETIC_QUESTION_SKIP =
   "Questions skipped by the user, continue with the information you already have";
 
@@ -121,6 +143,11 @@ export class CursorProvider implements AgentProvider {
   private readonly acpSessions = new Map<string, CursorAcpSession>();
   private readonly legacyRunning = new Map<string, ChildProcess>();
   private readonly watchDisposers = new Set<() => void>();
+  private readonly watchPokes = new Map<string, Set<() => void>>();
+  private readonly hookActivity = new Map<
+    string,
+    { running: boolean; transcriptPath?: string; updatedAt: number }
+  >();
   private nextEphemeralKey = 0;
 
   constructor(options: CursorProviderOptions = {}) {
@@ -172,13 +199,95 @@ export class CursorProvider implements AgentProvider {
           title,
           createdAt: timestamp,
           updatedAt: timestamp,
-          state: "idle",
+          state: this.hookRunning(file.nativeId) ? "running" : "idle",
           source: file.projectName,
           messageCount: 0,
         }),
       );
     }
+
+    // Hook-known conversations whose transcript lives outside projectsDir
+    // (or was created after the scan) still deserve a list entry.
+    for (const [nativeId, activity] of this.hookActivity) {
+      if (threads.length >= limit) {
+        break;
+      }
+      if (seen.has(nativeId) || !activity.transcriptPath) {
+        continue;
+      }
+      const title = await firstUserTitle(activity.transcriptPath, normalizeCursorHistoryLine).catch(
+        () => undefined,
+      );
+      if (!title) {
+        continue;
+      }
+      seen.add(nativeId);
+      const timestamp = new Date(activity.updatedAt).toISOString();
+      threads.push(
+        ThreadSummarySchema.parse({
+          id: prefixedThreadId(this.name, nativeId),
+          provider: this.name,
+          title,
+          createdAt: timestamp,
+          updatedAt: timestamp,
+          state: this.hookRunning(nativeId) ? "running" : "idle",
+          source: "cursor-ide",
+          messageCount: 0,
+        }),
+      );
+    }
     return threads;
+  }
+
+  /**
+   * Ingest an editor lifecycle event forwarded from ~/.cursor/hooks.json.
+   * Tracks live-vs-idle per conversation, caches the transcript path the IDE
+   * reports, and pokes any active mirror so appended lines surface immediately
+   * instead of on the next poll tick.
+   */
+  notifyHookEvent(event: ProviderHookEvent): void {
+    const nativeId = event.nativeThreadId;
+    if (!/^[A-Za-z0-9._-]+$/.test(nativeId)) {
+      return;
+    }
+    const transcriptPath =
+      event.transcriptPath?.startsWith("/") && event.transcriptPath.endsWith(".jsonl")
+        ? event.transcriptPath
+        : undefined;
+    const previous = this.hookActivity.get(nativeId);
+    const running = HOOK_IDLE_EVENTS.has(event.hookEventName)
+      ? false
+      : HOOK_RUNNING_EVENTS.has(event.hookEventName)
+        ? true
+        : (previous?.running ?? false);
+    this.hookActivity.set(nativeId, {
+      running,
+      transcriptPath: transcriptPath ?? previous?.transcriptPath,
+      updatedAt: Date.now(),
+    });
+    for (const poke of this.watchPokes.get(nativeId) ?? []) {
+      poke();
+    }
+    relayDebugLog("agent_provider.cursor.hook_event", {
+      hookEventName: event.hookEventName,
+      nativeThreadId: nativeId,
+      running,
+    });
+  }
+
+  private hookRunning(nativeThreadId: string): boolean {
+    const activity = this.hookActivity.get(nativeThreadId);
+    if (!activity?.running) {
+      return false;
+    }
+    if (Date.now() - activity.updatedAt > HOOK_ACTIVITY_TTL_MS) {
+      return false;
+    }
+    return true;
+  }
+
+  isThreadActive(nativeThreadId: string): boolean {
+    return this.hookRunning(nativeThreadId);
   }
 
   async readThreadHistory(nativeThreadId: string): Promise<ProviderThreadHistory | undefined> {
@@ -211,7 +320,12 @@ export class CursorProvider implements AgentProvider {
         }
       }
     }
-    return newest?.path;
+    if (newest) {
+      return newest.path;
+    }
+    // Fall back to the transcript path the IDE reported over hooks (covers
+    // transcripts stored outside the scanned projects layout).
+    return this.hookActivity.get(nativeThreadId)?.transcriptPath;
   }
 
   async watchThread(input: ProviderWatchInput): Promise<(() => void) | undefined> {
@@ -220,7 +334,7 @@ export class CursorProvider implements AgentProvider {
       return undefined;
     }
 
-    const disposeWatch = await watchNormalizedHistory({
+    const watcher = await watchNormalizedHistory({
       path,
       normalize: normalizeCursorHistoryLine,
       emit: input.emit,
@@ -232,13 +346,20 @@ export class CursorProvider implements AgentProvider {
         });
       },
     });
+    const pokes = this.watchPokes.get(input.nativeThreadId) ?? new Set<() => void>();
+    pokes.add(watcher.poke);
+    this.watchPokes.set(input.nativeThreadId, pokes);
     let stopped = false;
     const dispose = () => {
       if (stopped) {
         return;
       }
       stopped = true;
-      disposeWatch();
+      watcher.dispose();
+      pokes.delete(watcher.poke);
+      if (pokes.size === 0) {
+        this.watchPokes.delete(input.nativeThreadId);
+      }
       this.watchDisposers.delete(dispose);
     };
     this.watchDisposers.add(dispose);

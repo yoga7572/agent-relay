@@ -34,6 +34,7 @@ const clientTokenTtlMs = 7 * 24 * 60 * 60 * 1000;
 const dangerouslyAutoApprove = process.env.CODEX_RELAY_DANGEROUSLY_AUTO_APPROVE === "1";
 const serverIdentity = await getServerIdentity();
 const approvalSecret = await getApprovalSecret();
+const hookSecret = await getHookSecret();
 const debugLogPath = isRelayDebugEnabled()
   ? (process.env.CODEX_RELAY_DEBUG_LOG_PATH ?? (await prepareCodexRelayDataPath("debug.log")))
   : undefined;
@@ -73,6 +74,7 @@ serve(
   {
     fetch: createApp({
       appServer: sharedAppServer,
+      hookSecret,
       pairing: {
         approvalSecret,
         dangerouslyAutoApprove,
@@ -258,6 +260,23 @@ async function getApprovalSecret() {
   }
 
   const path = await prepareCodexRelayDataPath("approval-secret");
+  try {
+    return (await readFile(path, "utf8")).trim();
+  } catch {
+    const secret = randomBytes(32).toString("base64url");
+    await mkdir(dirname(path), { recursive: true });
+    await writeFile(path, `${secret}\n`, { mode: 0o600 });
+    return secret;
+  }
+}
+
+/** Shared secret for local editor hook forwarders (see scripts/cursor-hook-forward.sh). */
+async function getHookSecret() {
+  if (process.env.CODEX_RELAY_HOOK_SECRET) {
+    return process.env.CODEX_RELAY_HOOK_SECRET;
+  }
+
+  const path = await prepareCodexRelayDataPath("hook-secret");
   try {
     return (await readFile(path, "utf8")).trim();
   } catch {

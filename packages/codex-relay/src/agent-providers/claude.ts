@@ -224,7 +224,7 @@ export class ClaudeProvider implements AgentProvider {
     if (!path) {
       return undefined;
     }
-    const disposeWatch = await watchNormalizedHistory({
+    const watcher = await watchNormalizedHistory({
       path,
       normalize: normalizeClaudeHistoryLine,
       emit: input.emit,
@@ -242,7 +242,7 @@ export class ClaudeProvider implements AgentProvider {
         return;
       }
       stopped = true;
-      disposeWatch();
+      watcher.dispose();
       this.watchDisposers.delete(dispose);
     };
     this.watchDisposers.add(dispose);

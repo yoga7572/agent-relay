@@ -354,6 +354,80 @@ describe("CursorProvider session store", () => {
     await provider.shutdown();
   });
 
+  it("tracks IDE hook activity: running state, transcript fallback, and mirror poke", async () => {
+    const projectsDir = await makeTempDir("cursor-hooks-");
+    const transcriptDir = join(projectsDir, "proj", "agent-transcripts", "hooked-1");
+    const transcriptPath = join(transcriptDir, "hooked-1.jsonl");
+    await mkdir(transcriptDir, { recursive: true });
+    await writeFile(
+      transcriptPath,
+      `${JSON.stringify({
+        role: "user",
+        message: { content: [{ type: "text", text: "<user_query>看下构建</user_query>" }] },
+      })}\n`,
+    );
+    // Transcript outside the scanned projects layout, known only via hooks.
+    const outsideDir = await makeTempDir("cursor-hooks-outside-");
+    const outsidePath = join(outsideDir, "outside-1.jsonl");
+    await writeFile(
+      outsidePath,
+      `${JSON.stringify({
+        role: "user",
+        message: { content: [{ type: "text", text: "<user_query>外部会话</user_query>" }] },
+      })}\n`,
+    );
+
+    const provider = new CursorProvider({ projectsDir, watchPollMs: 60_000 });
+    provider.notifyHookEvent({
+      hookEventName: "beforeSubmitPrompt",
+      nativeThreadId: "hooked-1",
+      transcriptPath,
+    });
+    provider.notifyHookEvent({
+      hookEventName: "postToolUse",
+      nativeThreadId: "outside-1",
+      transcriptPath: outsidePath,
+    });
+
+    const listed = await provider.listThreads();
+    const hooked = listed.find((thread) => thread.id === "cursor:hooked-1");
+    const outside = listed.find((thread) => thread.id === "cursor:outside-1");
+    expect(hooked?.state).toBe("running");
+    expect(outside?.state).toBe("running");
+    expect(outside?.title).toBe("外部会话");
+    expect(provider.isThreadActive("hooked-1")).toBe(true);
+
+    // History for the hook-only thread resolves through the reported path.
+    const outsideHistory = await provider.readThreadHistory("outside-1");
+    expect(outsideHistory?.messages[0]?.content).toBe("外部会话");
+
+    // stop flips the thread back to idle.
+    provider.notifyHookEvent({ hookEventName: "stop", nativeThreadId: "outside-1" });
+    expect(provider.isThreadActive("outside-1")).toBe(false);
+
+    // With a glacial poll interval, only the hook poke can deliver this fast.
+    const received: Array<{ role: string; content: string }> = [];
+    const dispose = await provider.watchThread({
+      nativeThreadId: "hooked-1",
+      emit(message) {
+        received.push(message);
+      },
+    });
+    await appendFile(
+      transcriptPath,
+      `${JSON.stringify({
+        role: "assistant",
+        message: { content: [{ type: "text", text: "构建通过" }] },
+      })}\n`,
+    );
+    provider.notifyHookEvent({ hookEventName: "afterAgentResponse", nativeThreadId: "hooked-1" });
+    await waitUntil(() => received.length === 1);
+    expect(received[0]).toMatchObject({ role: "assistant", content: "构建通过" });
+
+    dispose?.();
+    await provider.shutdown();
+  });
+
   it("maps Cursor-visible text, thinking, tools, subagents, and plans", async () => {
     const projectsDir = await makeTempDir("cursor-visible-");
     const transcriptDir = join(projectsDir, "proj", "agent-transcripts", "visible-1");
@@ -759,6 +833,70 @@ describe("agent provider app integration", () => {
     expect(response.status).toBe(200);
     expect(body.thread.state).toBe("completed");
     expect(provider.interrupted).toEqual(["disk-1"]);
+  });
+
+  it("ingests editor hook events through the guarded local endpoint", async () => {
+    const events: Array<{ hookEventName: string; nativeThreadId: string }> = [];
+    const provider = createFakeProvider("cursor", () => undefined);
+    provider.notifyHookEvent = (event) => {
+      events.push(event);
+    };
+    const app = createApp({ agentProviders: [provider], hookSecret: "local-secret" });
+    const payload = JSON.stringify({
+      conversation_id: "conv-9",
+      hook_event_name: "afterAgentResponse",
+      transcript_path: "/tmp/conv-9.jsonl",
+      workspace_roots: ["/tmp/repo"],
+    });
+
+    // Wrong or missing secret is rejected without touching the provider.
+    const denied = await app.request("/v1/hooks/cursor", {
+      method: "POST",
+      body: payload,
+      headers: { "content-type": "application/json", "x-codex-relay-hook-secret": "nope" },
+    });
+    expect(denied.status).toBe(401);
+    expect(events).toEqual([]);
+
+    const accepted = await app.request("/v1/hooks/cursor", {
+      method: "POST",
+      body: payload,
+      headers: {
+        "content-type": "application/json",
+        "x-codex-relay-hook-secret": "local-secret",
+      },
+    });
+    expect(accepted.status).toBe(200);
+    expect(events).toEqual([
+      {
+        hookEventName: "afterAgentResponse",
+        nativeThreadId: "conv-9",
+        transcriptPath: "/tmp/conv-9.jsonl",
+        workspaceRoots: ["/tmp/repo"],
+      },
+    ]);
+
+    // Providers without hook ingest respond 404 instead of crashing.
+    const noIngest = await app.request("/v1/hooks/claude", {
+      method: "POST",
+      body: payload,
+      headers: {
+        "content-type": "application/json",
+        "x-codex-relay-hook-secret": "local-secret",
+      },
+    });
+    expect(noIngest.status).toBe(404);
+  });
+
+  it("keeps hook ingest disabled without a configured secret", async () => {
+    const provider = createFakeProvider("cursor", () => undefined);
+    const app = createApp({ agentProviders: [provider] });
+    const response = await app.request("/v1/hooks/cursor", {
+      method: "POST",
+      body: JSON.stringify({ conversation_id: "x", hook_event_name: "stop" }),
+      headers: { "content-type": "application/json" },
+    });
+    expect(response.status).toBe(404);
   });
 
   it("reports provider turn failures as thread errors", async () => {

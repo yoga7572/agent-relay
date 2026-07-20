@@ -81,13 +81,19 @@ export async function readNormalizedHistory(
   return entries;
 }
 
+export type NormalizedHistoryWatcher = {
+  dispose: () => void;
+  /** Trigger an immediate poll (e.g. when an editor hook reports fresh output). */
+  poke: () => void;
+};
+
 export async function watchNormalizedHistory(input: {
   path: string;
   normalize: JsonlLineNormalizer;
   emit: (entry: NormalizedHistoryEntry) => void;
   onError?: (error: unknown) => void;
   pollMs?: number;
-}): Promise<() => void> {
+}): Promise<NormalizedHistoryWatcher> {
   let fileInfo = await stat(input.path);
   let offset = fileInfo.size;
   let inode = fileInfo.ino;
@@ -156,7 +162,12 @@ export async function watchNormalizedHistory(input: {
     clearInterval(timer);
   };
   void poll();
-  return dispose;
+  return {
+    dispose,
+    poke: () => {
+      void poll();
+    },
+  };
 }
 
 /**

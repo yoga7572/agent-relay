@@ -67,6 +67,17 @@ export type ProviderWatchInput = {
   emit: (message: ProviderTranscriptMessage) => void;
 };
 
+/**
+ * Editor-side lifecycle event forwarded from an official hook integration
+ * (e.g. Cursor hooks.json). Field names follow the provider's own payload.
+ */
+export type ProviderHookEvent = {
+  hookEventName: string;
+  nativeThreadId: string;
+  transcriptPath?: string;
+  workspaceRoots?: string[];
+};
+
 export type ProviderRunInput = {
   /** Native provider thread id (no relay prefix). Empty string for a brand-new thread. */
   nativeThreadId: string;
@@ -87,6 +98,10 @@ export interface AgentProvider {
    * Returns a disposer, or undefined when the provider cannot attach live.
    */
   watchThread?(input: ProviderWatchInput): Promise<(() => void) | undefined>;
+  /** Ingest an editor lifecycle event forwarded from an official hook. */
+  notifyHookEvent?(event: ProviderHookEvent): void;
+  /** Whether an editor-side agent loop is currently active for this thread. */
+  isThreadActive?(nativeThreadId: string): boolean;
   /** Run one turn; resolves after turn.completed / turn.failed has been emitted. */
   runTurn(input: ProviderRunInput): Promise<void>;
   /** Best-effort interrupt of the running turn for the native thread. */

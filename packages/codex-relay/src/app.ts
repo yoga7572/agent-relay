@@ -197,6 +197,11 @@ type AppOptions = {
   agentProviders?: AgentProvider[];
   appServer?: CodexAppServerClient | null;
   codex?: CodexClient;
+  /**
+   * Shared secret required from local editor hook forwarders
+   * (x-codex-relay-hook-secret header on POST /v1/hooks/:provider).
+   */
+  hookSecret?: string;
   pairing?: PairingOptions;
   preferences?: RuntimePreferencesStore;
   pushNotificationSender?: PushNotificationSender;
@@ -442,11 +447,19 @@ export function createApp(options: AppOptions = {}) {
       )
     ).flat();
     const byId = new Map(discovered.map((thread) => [thread.id, thread]));
-    // Live in-memory records win over disk scans (fresher state, pending ids).
+    // Live in-memory records win over disk scans (fresher state, pending ids),
+    // except editor-hook "running" from discovery upgrades a non-running
+    // record so the drawer still shows IDE activity for cached threads.
     for (const [id, record] of threads) {
-      if (parsePrefixedThreadId(id)) {
-        byId.set(id, record);
+      if (!parsePrefixedThreadId(id)) {
+        continue;
       }
+      const discoveredThread = byId.get(id);
+      const merged =
+        discoveredThread?.state === "running" && record.state !== "running"
+          ? { ...record, state: discoveredThread.state, updatedAt: discoveredThread.updatedAt }
+          : record;
+      byId.set(id, merged);
     }
     return [...byId.values()].sort(
       (a, b) => Date.parse(b.updatedAt ?? "") - Date.parse(a.updatedAt ?? ""),
@@ -503,7 +516,14 @@ export function createApp(options: AppOptions = {}) {
       });
     threads.set(threadId, { ...thread, messageCount: messages.length });
     messagesByThreadId.set(threadId, messages);
-    return { thread: threads.get(threadId)!, messages };
+    const persisted = threads.get(threadId)!;
+    // Overlay editor-hook liveness onto the response only; the persisted
+    // record keeps its own lifecycle so app-run bookkeeping stays untouched.
+    const responseThread =
+      persisted.state !== "running" && provider.isThreadActive?.(parsedId.nativeId)
+        ? { ...persisted, state: "running" as const }
+        : persisted;
+    return { thread: responseThread, messages };
   };
 
   const replaceExternalProviderThreadId = (previousId: string, nextId: string): string => {
@@ -813,7 +833,10 @@ export function createApp(options: AppOptions = {}) {
       c.req.path === apiPaths.version ||
       c.req.path.startsWith(`${apiPaths.imageAttachments}/`) ||
       c.req.path === apiPaths.sessionsClear ||
-      c.req.path.startsWith(apiPaths.pair)
+      c.req.path.startsWith(apiPaths.pair) ||
+      // Editor hook forwarders are local processes without pairing tokens;
+      // the endpoint enforces its own shared-secret header.
+      c.req.path.startsWith("/v1/hooks/")
     ) {
       await next();
       return;
@@ -850,6 +873,50 @@ export function createApp(options: AppOptions = {}) {
     });
 
     return secureJson(c, options.pairing, secureSessionsByTokenHash, response);
+  });
+
+  // Editor hook ingest: local hooks.json forwarders POST raw hook payloads so
+  // providers can track live IDE activity (running state, transcript paths)
+  // and refresh mirrors immediately. Guarded by a local shared secret instead
+  // of pairing tokens because the forwarder is not a paired mobile client.
+  app.post("/v1/hooks/:provider", async (c) => {
+    if (!options.hookSecret) {
+      return c.json(apiError("hooks_disabled", "Hook ingest is not enabled on this server."), 404);
+    }
+    if (c.req.header("x-codex-relay-hook-secret") !== options.hookSecret) {
+      return c.json(apiError("unauthorized", "Invalid hook secret."), 401);
+    }
+    const providerName = c.req.param("provider");
+    const provider = agentProviders.get(providerName as ExternalAgentProviderName);
+    if (!provider?.notifyHookEvent) {
+      return c.json(apiError("unsupported", `No hook ingest for provider ${providerName}.`), 404);
+    }
+    let payload: Record<string, unknown>;
+    try {
+      payload = (await c.req.json()) as Record<string, unknown>;
+    } catch {
+      return c.json(apiError("invalid_request", "Hook payload must be JSON."), 400);
+    }
+    const nativeThreadId =
+      typeof payload.conversation_id === "string" ? payload.conversation_id : undefined;
+    const hookEventName =
+      typeof payload.hook_event_name === "string" ? payload.hook_event_name : undefined;
+    if (!nativeThreadId || !hookEventName) {
+      return c.json(
+        apiError("invalid_request", "Hook payload needs conversation_id and hook_event_name."),
+        400,
+      );
+    }
+    provider.notifyHookEvent({
+      hookEventName,
+      nativeThreadId,
+      transcriptPath:
+        typeof payload.transcript_path === "string" ? payload.transcript_path : undefined,
+      workspaceRoots: Array.isArray(payload.workspace_roots)
+        ? payload.workspace_roots.filter((root): root is string => typeof root === "string")
+        : undefined,
+    });
+    return c.json({ ok: true });
   });
 
   app.post(apiPaths.pair, async (c) => {

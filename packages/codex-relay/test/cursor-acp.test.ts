@@ -1,7 +1,7 @@
 import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { CursorAcpSession } from "../src/agent-providers/cursor-acp.js";
 import type { ProviderTurnEvent } from "../src/agent-providers/types.js";
 
@@ -61,10 +61,17 @@ describe("CursorAcpSession", () => {
     expect(await session.interrupt()).toBe(true);
     await session.shutdown();
 
-    const received = (await readFile(fixture.logPath, "utf8"))
-      .trim()
-      .split("\n")
-      .map((line) => JSON.parse(line) as Record<string, unknown>);
+    // The fake agent appends its request log asynchronously; under parallel
+    // suite load the final lines can land shortly after shutdown resolves.
+    let received: Array<Record<string, unknown>> = [];
+    await vi.waitFor(async () => {
+      received = (await readFile(fixture.logPath, "utf8"))
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line) as Record<string, unknown>);
+      expect(received.some((entry) => entry.method === "session/prompt")).toBe(true);
+      expect(received.some((entry) => entry.id === 100)).toBe(true);
+    });
     expect(received).toEqual(
       expect.arrayContaining([
         expect.objectContaining({
