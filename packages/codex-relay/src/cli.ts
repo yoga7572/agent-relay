@@ -16,7 +16,9 @@ import { getConnectUrlGuidance } from "./pairing-url-candidates.js";
 
 import { codexRelayDataPath, codexRelayHome, legacyCodexRelayDataPath } from "./paths.js";
 
-const npxCommand = "npx codex-relay@latest";
+// Fork note: never print "npx codex-relay@latest" here. That resolves to the
+// upstream npm package, which lacks this fork's multi-provider features.
+const npxCommand = "pnpm --filter codex-relay dev --";
 
 type ServerState = {
   connectUrl?: string;

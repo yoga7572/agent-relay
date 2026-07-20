@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { ClaudeProvider } from "../src/agent-providers/claude.js";
-import { CursorProvider, isSyntheticCursorQuestionSkip } from "../src/agent-providers/cursor.js";
+import { CursorProvider } from "../src/agent-providers/cursor.js";
 import {
   cleanUserMessageText,
   cleanUserTitleText,
@@ -227,26 +227,6 @@ describe("ClaudeProvider session store", () => {
 });
 
 describe("CursorProvider session store", () => {
-  it("fails closed on the legacy fabricated AskQuestion result", () => {
-    expect(
-      isSyntheticCursorQuestionSkip({
-        type: "tool_call",
-        tool_call: {
-          function: {
-            name: "AskQuestion",
-            result: "Questions skipped by the user, continue with the information you already have",
-          },
-        },
-      }),
-    ).toBe(true);
-    expect(
-      isSyntheticCursorQuestionSkip({
-        prompt:
-          "Explain the phrase Questions skipped by the user, but do not include the complete marker.",
-      }),
-    ).toBe(false);
-  });
-
   it("lists and reads agent transcripts, deduping across projects", async () => {
     const projectsDir = await makeTempDir("cursor-projects-");
     const olderDir = join(projectsDir, "proj-a", "agent-transcripts", "uuid-1");

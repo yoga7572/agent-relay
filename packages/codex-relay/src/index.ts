@@ -54,7 +54,9 @@ const color = {
   prompt: colors.cyan,
   url: colors.blue,
 };
-const npxCommand = "npx codex-relay@latest";
+// Fork note: never print "npx codex-relay@latest" here. That resolves to the
+// upstream npm package, which lacks this fork's multi-provider features.
+const npxCommand = "pnpm --filter codex-relay dev --";
 
 const sessionStore = await createTursoPairingSessionStore(
   process.env.CODEX_RELAY_AUTH_DB_PATH ??
@@ -277,7 +279,12 @@ async function getApprovalSecret() {
  * entries reference a stable path that survives repo moves and reinstalls.
  */
 async function installHookForwarder() {
-  const source = join(fileURLToPath(new URL(".", import.meta.url)), "..", "scripts", "hook-forward.sh");
+  const source = join(
+    fileURLToPath(new URL(".", import.meta.url)),
+    "..",
+    "scripts",
+    "hook-forward.sh",
+  );
   const target = codexRelayDataPath("hook-forward.sh");
   try {
     await mkdir(dirname(target), { recursive: true });

@@ -1,7 +1,5 @@
-import { spawn, type ChildProcess } from "node:child_process";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
-import { createInterface } from "node:readline";
 import { ThreadSummarySchema, type ThreadSummary } from "../api-schema.js";
 import { relayDebugLog } from "../debug-log.js";
 import { CursorAcpSession } from "./cursor-acp.js";
@@ -49,8 +47,6 @@ const HOOK_RUNNING_EVENTS: ReadonlySet<string> = new Set([
   "subagentStop",
 ]);
 const HOOK_IDLE_EVENTS: ReadonlySet<string> = new Set(["stop", "sessionEnd"]);
-const SYNTHETIC_QUESTION_SKIP =
-  "Questions skipped by the user, continue with the information you already have";
 
 function normalizeCursorHistoryLine(line: string): NormalizedHistoryEntry[] {
   const record = parseJsonLine(line);
@@ -119,7 +115,6 @@ export type CursorProviderOptions = {
   binary?: string;
   projectsDir?: string;
   env?: NodeJS.ProcessEnv;
-  legacyTurns?: boolean;
   watchPollMs?: number;
 };
 
@@ -128,19 +123,17 @@ export type CursorProviderOptions = {
  *
  * History listing/reading scans ~/.cursor/projects/<project>/agent-transcripts
  * (each thread is a <uuid>/<uuid>.jsonl transcript). Controllable turns use
- * Cursor's bidirectional ACP server. Set CURSOR_AGENT_MODE=legacy only for
- * explicitly retained pre-ACP sessions; the legacy path is fail-closed on the
- * known synthetic AskQuestion response.
+ * Cursor's bidirectional ACP server exclusively; the pre-ACP `-p` print mode
+ * was removed because its fabricated AskQuestion responses cannot represent
+ * real user consent.
  */
 export class CursorProvider implements AgentProvider {
   readonly name = "cursor" as const;
   private readonly binary: string;
   private readonly projectsDir: string;
   private readonly env: NodeJS.ProcessEnv;
-  private readonly legacyTurns: boolean;
   private readonly watchPollMs: number;
   private readonly acpSessions = new Map<string, CursorAcpSession>();
-  private readonly legacyRunning = new Map<string, ChildProcess>();
   private readonly watchDisposers = new Set<() => void>();
   private readonly hookActivity = new HookActivityTracker({
     provider: "cursor",
@@ -153,8 +146,6 @@ export class CursorProvider implements AgentProvider {
     this.binary = options.binary ?? process.env.CURSOR_AGENT_BIN?.trim() ?? "cursor-agent";
     this.projectsDir = options.projectsDir ?? join(homedir(), ".cursor", "projects");
     this.env = options.env ?? process.env;
-    this.legacyTurns =
-      options.legacyTurns ?? this.env.CURSOR_AGENT_MODE?.trim().toLowerCase() === "legacy";
     this.watchPollMs = options.watchPollMs ?? WATCH_POLL_MS;
   }
 
@@ -319,11 +310,7 @@ export class CursorProvider implements AgentProvider {
   }
 
   async runTurn(input: ProviderRunInput): Promise<void> {
-    if (!this.legacyTurns) {
-      await this.runAcpTurn(input);
-      return;
-    }
-    await this.runLegacyTurn(input);
+    await this.runAcpTurn(input);
   }
 
   private async runAcpTurn(input: ProviderRunInput): Promise<void> {
@@ -353,164 +340,12 @@ export class CursorProvider implements AgentProvider {
     await session.runTurn(input.prompt, emit);
   }
 
-  private async runLegacyTurn(input: ProviderRunInput): Promise<void> {
-    const argv = ["-p", "--output-format", "stream-json", "--stream-partial-output"];
-    if (input.model) {
-      argv.push("--model", input.model);
-    }
-    if (input.nativeThreadId) {
-      argv.push(`--resume=${input.nativeThreadId}`);
-    }
-    argv.push(input.prompt);
-
-    const child = spawn(this.binary, argv, {
-      cwd: input.workspacePath,
-      env: this.env,
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-    let runKey = input.nativeThreadId || `pending-${(this.nextEphemeralKey += 1)}`;
-    this.legacyRunning.set(runKey, child);
-    const emit: ProviderTurnEmit = (event) => {
-      // Rekey the running map once the CLI reveals the real chat id so that
-      // interrupt() works for brand-new threads too.
-      if (event.type === "native.id" && event.nativeThreadId !== runKey) {
-        this.legacyRunning.delete(runKey);
-        runKey = event.nativeThreadId;
-        this.legacyRunning.set(runKey, child);
-      }
-      input.emit(event);
-    };
-
-    let stderrTail = "";
-    child.stderr.on("data", (chunk: Buffer) => {
-      stderrTail = `${stderrTail}${chunk.toString("utf8")}`.slice(-800);
-      relayDebugLog("agent_provider.cursor.stderr", {
-        text: chunk.toString("utf8").slice(0, 400),
-      });
-    });
-
-    await new Promise<void>((resolvePromise) => {
-      let settled = false;
-      let sawResult = false;
-      const finish = (error?: string) => {
-        if (settled) {
-          return;
-        }
-        settled = true;
-        this.legacyRunning.delete(runKey);
-        if (error) {
-          input.emit({ type: "turn.failed", error });
-        }
-        resolvePromise();
-      };
-
-      const lines = createInterface({ input: child.stdout, crlfDelay: Number.POSITIVE_INFINITY });
-      lines.on("line", (line) => {
-        const record = parseJsonLine(line);
-        if (!record) {
-          return;
-        }
-        if (this.handleRecord(record, emit)) {
-          sawResult = true;
-        }
-      });
-
-      child.once("error", (error) => {
-        finish(`cursor-agent failed to start: ${error.message}`);
-      });
-      child.once("exit", (code) => {
-        if (sawResult) {
-          finish();
-          return;
-        }
-        const detail = stderrTail.trim();
-        finish(
-          code === 0
-            ? "cursor-agent exited without a result event."
-            : `cursor-agent exited with code ${code ?? "unknown"}${detail ? `: ${detail}` : "."}`,
-        );
-      });
-    });
-  }
-
-  /** Returns true when the record is a terminal result event. */
-  private handleRecord(record: Record<string, unknown>, emit: ProviderTurnEmit): boolean {
-    if (isSyntheticCursorQuestionSkip(record)) {
-      emit({
-        type: "turn.failed",
-        error:
-          "Cursor legacy headless mode fabricated a skipped-question response. No user answered; retry through ACP.",
-      });
-      return true;
-    }
-    const type = record.type;
-
-    if (type === "system" && record.subtype === "init") {
-      const nativeId =
-        typeof record.session_id === "string"
-          ? record.session_id
-          : typeof record.chatId === "string"
-            ? record.chatId
-            : "";
-      if (nativeId) {
-        emit({ type: "native.id", nativeThreadId: nativeId });
-      }
-      return false;
-    }
-
-    if (type === "assistant") {
-      const message =
-        record.message && typeof record.message === "object"
-          ? (record.message as Record<string, unknown>)
-          : undefined;
-      const text = textFromContentBlocks(message?.content);
-      if (text) {
-        emit({ type: "assistant.delta", text });
-      }
-      return false;
-    }
-
-    if (type === "tool_call") {
-      const name = typeof record.name === "string" ? record.name : "tool";
-      emit({
-        type: "status.message",
-        role: "tool",
-        kind: "toolActivity",
-        content: name,
-        details: { input: safeJsonPreview(record.input ?? record.args) },
-      });
-      return false;
-    }
-
-    if (type === "result") {
-      const subtype = typeof record.subtype === "string" ? record.subtype : "success";
-      if (subtype === "success") {
-        emit({
-          type: "turn.completed",
-          result: typeof record.result === "string" ? record.result : "",
-        });
-      } else {
-        emit({
-          type: "turn.failed",
-          error: typeof record.error === "string" ? record.error : `Cursor turn ${subtype}.`,
-        });
-      }
-      return true;
-    }
-
-    return false;
-  }
-
   async interrupt(nativeThreadId: string): Promise<boolean> {
     const session = this.acpSessions.get(nativeThreadId);
     if (session) {
       return await session.interrupt();
     }
-    const child = this.legacyRunning.get(nativeThreadId);
-    if (!child) {
-      return false;
-    }
-    return child.kill("SIGINT");
+    return false;
   }
 
   async shutdown(): Promise<void> {
@@ -521,30 +356,7 @@ export class CursorProvider implements AgentProvider {
       await session.shutdown();
     }
     this.acpSessions.clear();
-    for (const child of this.legacyRunning.values()) {
-      child.kill();
-    }
-    this.legacyRunning.clear();
   }
-}
-
-export function isSyntheticCursorQuestionSkip(value: unknown): boolean {
-  return containsString(value, SYNTHETIC_QUESTION_SKIP, new WeakSet<object>());
-}
-
-function containsString(value: unknown, needle: string, seen: WeakSet<object>): boolean {
-  if (typeof value === "string") {
-    return value.includes(needle);
-  }
-  if (!value || typeof value !== "object") {
-    return false;
-  }
-  if (seen.has(value)) {
-    return false;
-  }
-  seen.add(value);
-  const values = Array.isArray(value) ? value : Object.values(value as Record<string, unknown>);
-  return values.some((entry) => containsString(entry, needle, seen));
 }
 
 function cursorMessageTimestamp(content: string): string | undefined {
@@ -724,12 +536,4 @@ function pathFromPatchInput(value: unknown): string | undefined {
     return undefined;
   }
   return /^\*\*\* (?:Add|Update) File: (.+)$/m.exec(value)?.[1]?.trim();
-}
-
-function safeJsonPreview(value: unknown): string {
-  try {
-    return JSON.stringify(value ?? {}).slice(0, 400);
-  } catch {
-    return "";
-  }
 }
