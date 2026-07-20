@@ -391,10 +391,15 @@ export function ChatScreen({ initialPairingUrl }: ChatScreenProps = {}) {
   const isModernScannerOpenRef = useRef(false);
   const previewResizeStartWidthRef = useRef(DEFAULT_PREVIEW_PANE_WIDTH);
   const scanPairingGenerationRef = useRef(0);
-  const closeStreamRef = useRef<(() => void) | undefined>(undefined);
-  const mirroredProviderThreadIdRef = useRef<string | undefined>(undefined);
-  /** Thread whose *run* stream (prompt-carrying, turn lifecycle) is attached. */
-  const runStreamThreadIdRef = useRef<string | undefined>(undefined);
+  /**
+   * The single SSE stream this screen ever holds. "run" carries a prompt and
+   * the turn-terminal lifecycle; "mirror" is a passive provider transcript
+   * tail. Consolidated into one struct so attach/detach sites cannot leave a
+   * stale thread-id or close handle behind.
+   */
+  const activeStreamRef = useRef<
+    { kind: "run" | "mirror"; threadId: string; close: () => void } | undefined
+  >(undefined);
   const refreshPromiseRef = useRef<Promise<void> | undefined>(undefined);
   const lastStreamActivityAtRef = useRef(0);
   const streamGenerationRef = useRef(0);
@@ -610,10 +615,8 @@ export function ChatScreen({ initialPairingUrl }: ChatScreenProps = {}) {
 
   const detachCurrentStream = useCallback(() => {
     streamGenerationRef.current += 1;
-    closeStreamRef.current?.();
-    closeStreamRef.current = undefined;
-    mirroredProviderThreadIdRef.current = undefined;
-    runStreamThreadIdRef.current = undefined;
+    activeStreamRef.current?.close();
+    activeStreamRef.current = undefined;
   }, []);
 
   const markStreamActivity = useCallback(() => {
@@ -866,8 +869,7 @@ export function ChatScreen({ initialPairingUrl }: ChatScreenProps = {}) {
       setConnection("connected");
       clearThreadStatusPoll();
 
-      runStreamThreadIdRef.current = threadId;
-      closeStreamRef.current = streamThreadRun(
+      const close = streamThreadRun(
         threadId,
         {},
         {
@@ -908,9 +910,8 @@ export function ChatScreen({ initialPairingUrl }: ChatScreenProps = {}) {
             if (streamGeneration !== streamGenerationRef.current) {
               return;
             }
-            closeStreamRef.current?.();
-            closeStreamRef.current = undefined;
-            runStreamThreadIdRef.current = undefined;
+            activeStreamRef.current?.close();
+            activeStreamRef.current = undefined;
             if (receivedStreamEvent) {
               void recoverThreadAfterStreamLoss(threadId, caught.message);
               return;
@@ -921,8 +922,7 @@ export function ChatScreen({ initialPairingUrl }: ChatScreenProps = {}) {
             if (streamGeneration !== streamGenerationRef.current) {
               return;
             }
-            closeStreamRef.current = undefined;
-            runStreamThreadIdRef.current = undefined;
+            activeStreamRef.current = undefined;
             if (!receivedStreamEvent) {
               void recoverThreadAfterStreamLoss(
                 threadId,
@@ -941,6 +941,7 @@ export function ChatScreen({ initialPairingUrl }: ChatScreenProps = {}) {
           },
         },
       );
+      activeStreamRef.current = { kind: "run", threadId, close };
     },
     [
       clearThreadStatusPoll,
@@ -955,23 +956,23 @@ export function ChatScreen({ initialPairingUrl }: ChatScreenProps = {}) {
 
   const attachProviderMirrorStream = useCallback(
     (threadId: string) => {
-      if (mirroredProviderThreadIdRef.current === threadId && closeStreamRef.current) {
+      const current = activeStreamRef.current;
+      if (current?.kind === "mirror" && current.threadId === threadId) {
         return;
       }
       detachCurrentStream();
       const streamGeneration = streamGenerationRef.current + 1;
       streamGenerationRef.current = streamGeneration;
-      mirroredProviderThreadIdRef.current = threadId;
       setConnection("connected");
 
-      closeStreamRef.current = streamThreadRun(
+      const close = streamThreadRun(
         threadId,
         {},
         {
           onEvent(event) {
             if (
               streamGeneration !== streamGenerationRef.current ||
-              mirroredProviderThreadIdRef.current !== threadId
+              activeStreamRef.current?.threadId !== threadId
             ) {
               return;
             }
@@ -985,20 +986,19 @@ export function ChatScreen({ initialPairingUrl }: ChatScreenProps = {}) {
             if (streamGeneration !== streamGenerationRef.current) {
               return;
             }
-            closeStreamRef.current?.();
-            closeStreamRef.current = undefined;
-            mirroredProviderThreadIdRef.current = undefined;
+            activeStreamRef.current?.close();
+            activeStreamRef.current = undefined;
             void syncThreadSnapshot(threadId, { setOfflineOnError: false });
           },
           onClose() {
             if (streamGeneration !== streamGenerationRef.current) {
               return;
             }
-            closeStreamRef.current = undefined;
-            mirroredProviderThreadIdRef.current = undefined;
+            activeStreamRef.current = undefined;
           },
         },
       );
+      activeStreamRef.current = { kind: "mirror", threadId, close };
     },
     [detachCurrentStream, markStreamActivity, queryClient, syncThreadSnapshot],
   );
@@ -1041,13 +1041,17 @@ export function ChatScreen({ initialPairingUrl }: ChatScreenProps = {}) {
     // "running" no longer blocks the mirror: hook-reported IDE activity marks
     // disk threads as running and those are exactly the ones worth mirroring
     // live. Only skip while this thread's own app-run stream is attached.
-    if (runStreamThreadIdRef.current === activeThreadId && closeStreamRef.current) {
+    if (
+      activeStreamRef.current?.kind === "run" &&
+      activeStreamRef.current.threadId === activeThreadId
+    ) {
       return undefined;
     }
 
     attachProviderMirrorStream(activeThreadId);
     return () => {
-      if (mirroredProviderThreadIdRef.current === activeThreadId) {
+      const current = activeStreamRef.current;
+      if (current?.kind === "mirror" && current.threadId === activeThreadId) {
         detachCurrentStream();
       }
     };
@@ -1065,7 +1069,7 @@ export function ChatScreen({ initialPairingUrl }: ChatScreenProps = {}) {
       !activeThreadId ||
       activeThread?.state !== "running" ||
       activeThread.source !== "app" ||
-      closeStreamRef.current ||
+      activeStreamRef.current ||
       threadStreamReconnectRequest
     ) {
       return;
@@ -1589,7 +1593,7 @@ export function ChatScreen({ initialPairingUrl }: ChatScreenProps = {}) {
           setQueuedInputsState(queryClient, activeThreadId, visibleQueue, response.queueLength);
         }
         setConnection("connected");
-        if (!closeStreamRef.current && activeThread?.source === "app") {
+        if (!activeStreamRef.current && activeThread?.source === "app") {
           requestThreadStreamReconnect(activeThreadId);
         }
       } catch (caught) {
@@ -1669,8 +1673,7 @@ export function ChatScreen({ initialPairingUrl }: ChatScreenProps = {}) {
         setComposerAttachments(input.restoreAttachments ?? [], runThreadId);
         setComposerSkills(input.restoreSkills ?? [], runThreadId);
       };
-      runStreamThreadIdRef.current = runThreadId;
-      closeStreamRef.current = streamThreadRun(
+      const closeRunStream = streamThreadRun(
         runThreadId,
         {
           attachments: input.attachments,
@@ -1723,9 +1726,8 @@ export function ChatScreen({ initialPairingUrl }: ChatScreenProps = {}) {
             if (streamGeneration !== streamGenerationRef.current) {
               return;
             }
-            closeStreamRef.current?.();
-            closeStreamRef.current = undefined;
-            runStreamThreadIdRef.current = undefined;
+            activeStreamRef.current?.close();
+            activeStreamRef.current = undefined;
             if (receivedStreamEvent) {
               clearQueuedPrompts(runThreadId);
               setQueuedInputsState(queryClient, runThreadId, []);
@@ -1738,8 +1740,7 @@ export function ChatScreen({ initialPairingUrl }: ChatScreenProps = {}) {
             if (streamGeneration !== streamGenerationRef.current) {
               return;
             }
-            closeStreamRef.current = undefined;
-            runStreamThreadIdRef.current = undefined;
+            activeStreamRef.current = undefined;
             if (!receivedStreamEvent) {
               void recoverPromptRunAfterEarlyStreamLoss(
                 runThreadId,
@@ -1761,6 +1762,7 @@ export function ChatScreen({ initialPairingUrl }: ChatScreenProps = {}) {
           },
         },
       );
+      activeStreamRef.current = { kind: "run", threadId: runThreadId, close: closeRunStream };
     } catch (caught) {
       syncPairedSessionState();
       if (input.restoreDraftOnFailure) {
@@ -1801,7 +1803,7 @@ export function ChatScreen({ initialPairingUrl }: ChatScreenProps = {}) {
       });
       removePendingInputRequestState(queryClient, request.threadId, request.id);
       setConnection("connected");
-      if (!closeStreamRef.current && chatStore$.activeThreadId.peek() === request.threadId) {
+      if (!activeStreamRef.current && chatStore$.activeThreadId.peek() === request.threadId) {
         requestThreadStreamReconnect(request.threadId);
       }
     } catch (caught) {
@@ -1818,7 +1820,7 @@ export function ChatScreen({ initialPairingUrl }: ChatScreenProps = {}) {
       });
       removePendingInputRequestState(queryClient, request.threadId, request.id);
       setConnection("connected");
-      if (!closeStreamRef.current && chatStore$.activeThreadId.peek() === request.threadId) {
+      if (!activeStreamRef.current && chatStore$.activeThreadId.peek() === request.threadId) {
         requestThreadStreamReconnect(request.threadId);
       }
     } catch (caught) {
