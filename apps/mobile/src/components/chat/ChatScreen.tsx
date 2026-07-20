@@ -390,6 +390,7 @@ export function ChatScreen({ initialPairingUrl }: ChatScreenProps = {}) {
   const previewResizeStartWidthRef = useRef(DEFAULT_PREVIEW_PANE_WIDTH);
   const scanPairingGenerationRef = useRef(0);
   const closeStreamRef = useRef<(() => void) | undefined>(undefined);
+  const mirroredProviderThreadIdRef = useRef<string | undefined>(undefined);
   const refreshPromiseRef = useRef<Promise<void> | undefined>(undefined);
   const lastStreamActivityAtRef = useRef(0);
   const streamGenerationRef = useRef(0);
@@ -598,6 +599,7 @@ export function ChatScreen({ initialPairingUrl }: ChatScreenProps = {}) {
     streamGenerationRef.current += 1;
     closeStreamRef.current?.();
     closeStreamRef.current = undefined;
+    mirroredProviderThreadIdRef.current = undefined;
   }, []);
 
   const markStreamActivity = useCallback(() => {
@@ -934,13 +936,111 @@ export function ChatScreen({ initialPairingUrl }: ChatScreenProps = {}) {
     ],
   );
 
+  const attachProviderMirrorStream = useCallback(
+    (threadId: string) => {
+      if (
+        mirroredProviderThreadIdRef.current === threadId &&
+        closeStreamRef.current
+      ) {
+        return;
+      }
+      detachCurrentStream();
+      const streamGeneration = streamGenerationRef.current + 1;
+      streamGenerationRef.current = streamGeneration;
+      mirroredProviderThreadIdRef.current = threadId;
+      setConnection("connected");
+
+      closeStreamRef.current = streamThreadRun(
+        threadId,
+        {},
+        {
+          onEvent(event) {
+            if (
+              streamGeneration !== streamGenerationRef.current ||
+              mirroredProviderThreadIdRef.current !== threadId
+            ) {
+              return;
+            }
+            markStreamActivity();
+            // A passive mirror is intentionally idle. Apply appended messages
+            // and metadata, but do not run the turn-terminal lifecycle used by
+            // Codex generations.
+            applyStreamEventToServerState(queryClient, event);
+          },
+          onError() {
+            if (streamGeneration !== streamGenerationRef.current) {
+              return;
+            }
+            closeStreamRef.current?.();
+            closeStreamRef.current = undefined;
+            mirroredProviderThreadIdRef.current = undefined;
+            void syncThreadSnapshot(threadId, { setOfflineOnError: false });
+          },
+          onClose() {
+            if (streamGeneration !== streamGenerationRef.current) {
+              return;
+            }
+            closeStreamRef.current = undefined;
+            mirroredProviderThreadIdRef.current = undefined;
+          },
+        },
+      );
+    },
+    [detachCurrentStream, markStreamActivity, queryClient, syncThreadSnapshot],
+  );
+
   useEffect(() => {
     if (!threadStreamReconnectRequest) {
       return;
     }
     clearThreadStreamReconnectRequest(threadStreamReconnectRequest.requestId);
-    attachRunningThreadStream(threadStreamReconnectRequest.threadId);
-  }, [attachRunningThreadStream, threadStreamReconnectRequest]);
+    const reconnectThreadId = threadStreamReconnectRequest.threadId;
+    const reconnectThread =
+      activeThreadId === reconnectThreadId
+        ? activeThread
+        : threadsById[reconnectThreadId];
+    const reconnectProvider =
+      reconnectThread?.provider ??
+      providerFromThreadId(reconnectThreadId) ??
+      "codex";
+    if (reconnectProvider === "cursor" && reconnectThread?.state !== "running") {
+      attachProviderMirrorStream(reconnectThreadId);
+      return;
+    }
+    attachRunningThreadStream(reconnectThreadId);
+  }, [
+    activeThread,
+    activeThreadId,
+    attachProviderMirrorStream,
+    attachRunningThreadStream,
+    threadStreamReconnectRequest,
+    threadsById,
+  ]);
+
+  useEffect(() => {
+    if (
+      !activeThreadId ||
+      activeProvider !== "cursor" ||
+      activeThread?.state === "running" ||
+      connection !== "connected"
+    ) {
+      return undefined;
+    }
+
+    attachProviderMirrorStream(activeThreadId);
+    return () => {
+      if (mirroredProviderThreadIdRef.current === activeThreadId) {
+        detachCurrentStream();
+      }
+    };
+  }, [
+    activeProvider,
+    activeThread?.state,
+    activeThreadId,
+    attachProviderMirrorStream,
+    connection,
+    detachCurrentStream,
+  ]);
 
   useEffect(() => {
     if (

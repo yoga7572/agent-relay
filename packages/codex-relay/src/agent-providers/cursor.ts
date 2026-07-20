@@ -1,10 +1,14 @@
 import { spawn, type ChildProcess } from "node:child_process";
+import { createReadStream } from "node:fs";
+import { stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { ThreadSummarySchema, type ThreadSummary } from "../api-schema.js";
 import { relayDebugLog } from "../debug-log.js";
 import {
+  cleanUserMessageText,
+  dedupeConsecutiveHistory,
   firstUserTitle,
   listJsonlFiles,
   listSubdirectories,
@@ -19,9 +23,11 @@ import {
   type ProviderRunInput,
   type ProviderThreadHistory,
   type ProviderTurnEmit,
+  type ProviderWatchInput,
 } from "./types.js";
 
 const LIST_DEFAULT_LIMIT = 30;
+const WATCH_POLL_MS = 250;
 
 function normalizeCursorHistoryLine(line: string): NormalizedHistoryEntry | undefined {
   const record = parseJsonLine(line);
@@ -36,17 +42,19 @@ function normalizeCursorHistoryLine(line: string): NormalizedHistoryEntry | unde
   if (!message || typeof message !== "object") {
     return undefined;
   }
-  const content = textFromContentBlocks((message as Record<string, unknown>).content);
+  const rawContent = textFromContentBlocks((message as Record<string, unknown>).content);
+  const content = role === "user" ? cleanUserMessageText(rawContent) : rawContent;
   if (!content.trim()) {
     return undefined;
   }
-  return { role, content };
+  return { role, content, createdAt: cursorMessageTimestamp(rawContent) };
 }
 
 export type CursorProviderOptions = {
   binary?: string;
   projectsDir?: string;
   env?: NodeJS.ProcessEnv;
+  watchPollMs?: number;
 };
 
 /**
@@ -62,13 +70,16 @@ export class CursorProvider implements AgentProvider {
   private readonly binary: string;
   private readonly projectsDir: string;
   private readonly env: NodeJS.ProcessEnv;
+  private readonly watchPollMs: number;
   private readonly running = new Map<string, ChildProcess>();
+  private readonly watchDisposers = new Set<() => void>();
   private nextEphemeralKey = 0;
 
   constructor(options: CursorProviderOptions = {}) {
     this.binary = options.binary ?? process.env.CURSOR_AGENT_BIN?.trim() ?? "cursor-agent";
     this.projectsDir = options.projectsDir ?? join(homedir(), ".cursor", "projects");
     this.env = options.env ?? process.env;
+    this.watchPollMs = options.watchPollMs ?? WATCH_POLL_MS;
   }
 
   async listThreads(limit = LIST_DEFAULT_LIMIT): Promise<ThreadSummary[]> {
@@ -125,7 +136,9 @@ export class CursorProvider implements AgentProvider {
     if (!path) {
       return undefined;
     }
-    const messages = await readNormalizedHistory(path, normalizeCursorHistoryLine);
+    const messages = dedupeConsecutiveHistory(
+      await readNormalizedHistory(path, normalizeCursorHistoryLine),
+    );
     return { messages };
   }
 
@@ -149,6 +162,94 @@ export class CursorProvider implements AgentProvider {
       }
     }
     return newest?.path;
+  }
+
+  async watchThread(input: ProviderWatchInput): Promise<(() => void) | undefined> {
+    const path = await this.findTranscript(input.nativeThreadId);
+    if (!path) {
+      return undefined;
+    }
+
+    // Snapshot the byte boundary before reading history. If Cursor appends in
+    // between, the first poll may replay that final line; the duplicate guard
+    // below (and the server guard) makes this race lossless.
+    let fileInfo = await stat(path);
+    let offset = fileInfo.size;
+    let inode = fileInfo.ino;
+    let pending = "";
+    let polling = false;
+    let stopped = false;
+    const history = dedupeConsecutiveHistory(
+      await readNormalizedHistory(path, normalizeCursorHistoryLine),
+    );
+    let previous = history.at(-1);
+
+    const poll = async () => {
+      if (polling || stopped) {
+        return;
+      }
+      polling = true;
+      try {
+        fileInfo = await stat(path);
+        if (fileInfo.ino !== inode || fileInfo.size < offset) {
+          inode = fileInfo.ino;
+          offset = 0;
+          pending = "";
+          previous = undefined;
+        }
+        if (fileInfo.size === offset) {
+          return;
+        }
+
+        const appended = await readUtf8Range(path, offset, fileInfo.size - 1);
+        offset = fileInfo.size;
+        const complete = `${pending}${appended}`;
+        const lines = complete.split("\n");
+        pending = lines.pop() ?? "";
+        if (pending && parseJsonLine(pending)) {
+          lines.push(pending);
+          pending = "";
+        }
+
+        for (const line of lines) {
+          const message = normalizeCursorHistoryLine(line);
+          if (!message) {
+            continue;
+          }
+          if (
+            previous &&
+            previous.role === message.role &&
+            previous.content === message.content
+          ) {
+            continue;
+          }
+          previous = message;
+          input.emit(message);
+        }
+      } catch (error) {
+        relayDebugLog("agent_provider.cursor.watch_failed", {
+          error: error instanceof Error ? error.message : String(error),
+          nativeThreadId: input.nativeThreadId,
+        });
+      } finally {
+        polling = false;
+      }
+    };
+
+    const timer = setInterval(() => {
+      void poll();
+    }, this.watchPollMs);
+    const dispose = () => {
+      if (stopped) {
+        return;
+      }
+      stopped = true;
+      clearInterval(timer);
+      this.watchDisposers.delete(dispose);
+    };
+    this.watchDisposers.add(dispose);
+    void poll();
+    return dispose;
   }
 
   async runTurn(input: ProviderRunInput): Promise<void> {
@@ -300,11 +401,37 @@ export class CursorProvider implements AgentProvider {
   }
 
   async shutdown(): Promise<void> {
+    for (const dispose of this.watchDisposers) {
+      dispose();
+    }
     for (const child of this.running.values()) {
       child.kill();
     }
     this.running.clear();
   }
+}
+
+async function readUtf8Range(path: string, start: number, end: number): Promise<string> {
+  let result = "";
+  const stream = createReadStream(path, { encoding: "utf8", start, end });
+  for await (const chunk of stream) {
+    result += chunk;
+  }
+  return result;
+}
+
+function cursorMessageTimestamp(content: string): string | undefined {
+  const match = /<timestamp>\s*([\s\S]*?)<\/timestamp>/.exec(content);
+  if (!match?.[1]) {
+    return undefined;
+  }
+  const normalized = match[1].replace(
+    /\(UTC([+-])(\d{1,2})(?::(\d{2}))?\)/,
+    (_whole, sign: string, hours: string, minutes: string | undefined) =>
+      `GMT${sign}${hours.padStart(2, "0")}${minutes ?? "00"}`,
+  );
+  const timestamp = Date.parse(normalized);
+  return Number.isFinite(timestamp) ? new Date(timestamp).toISOString() : undefined;
 }
 
 function safeJsonPreview(value: unknown): string {

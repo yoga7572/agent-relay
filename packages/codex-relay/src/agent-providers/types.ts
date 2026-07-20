@@ -35,6 +35,13 @@ export type ProviderThreadHistory = {
   messages: Array<{ role: "user" | "assistant"; content: string; createdAt?: string }>;
 };
 
+export type ProviderTranscriptMessage = ProviderThreadHistory["messages"][number];
+
+export type ProviderWatchInput = {
+  nativeThreadId: string;
+  emit: (message: ProviderTranscriptMessage) => void;
+};
+
 export type ProviderRunInput = {
   /** Native provider thread id (no relay prefix). Empty string for a brand-new thread. */
   nativeThreadId: string;
@@ -50,6 +57,11 @@ export interface AgentProvider {
   listThreads(limit?: number): Promise<ThreadSummary[]>;
   /** Replay persisted history for a native thread, or undefined when unknown. */
   readThreadHistory(nativeThreadId: string): Promise<ProviderThreadHistory | undefined>;
+  /**
+   * Passively mirror messages appended by a provider-owned desktop client.
+   * Returns a disposer, or undefined when the provider cannot attach live.
+   */
+  watchThread?(input: ProviderWatchInput): Promise<(() => void) | undefined>;
   /** Run one turn; resolves after turn.completed / turn.failed has been emitted. */
   runTurn(input: ProviderRunInput): Promise<void>;
   /** Best-effort interrupt of the running turn for the native thread. */

@@ -1,11 +1,15 @@
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { ClaudeProvider } from "../src/agent-providers/claude.js";
 import { CursorProvider } from "../src/agent-providers/cursor.js";
-import { cleanUserTitleText } from "../src/agent-providers/session-files.js";
+import {
+  cleanUserMessageText,
+  cleanUserTitleText,
+  dedupeConsecutiveHistory,
+} from "../src/agent-providers/session-files.js";
 import {
   parsePrefixedThreadId,
   prefixedThreadId,
@@ -47,6 +51,30 @@ describe("prefixed thread ids", () => {
       "看看这个报错",
     );
     expect(cleanUserTitleText("plain prompt")).toBe("plain prompt");
+  });
+
+  it("preserves message formatting while deduping Cursor retries", () => {
+    const wrapped = [
+      "<timestamp>Monday, Jul 20, 2026, 5:24 PM (UTC+8)</timestamp>",
+      "<user_query>",
+      "1. cpa 升级",
+      "2. Part4 继续",
+      "</user_query>",
+    ].join("\n");
+    const content = cleanUserMessageText(wrapped);
+    expect(content).toBe("1. cpa 升级\n2. Part4 继续");
+    expect(
+      dedupeConsecutiveHistory([
+        { role: "user", content },
+        { role: "user", content },
+        { role: "assistant", content: "收到" },
+        { role: "assistant", content: "收到" },
+      ]),
+    ).toEqual([
+      { role: "user", content },
+      { role: "assistant", content: "收到" },
+      { role: "assistant", content: "收到" },
+    ]);
   });
 
   it("rejects non-provider ids", () => {
@@ -144,6 +172,67 @@ describe("CursorProvider session store", () => {
       { role: "user", content: "查一下测试为什么挂" },
       { role: "assistant", content: "看起来是路径问题。" },
     ]);
+  });
+
+  it("tails newly appended IDE transcript messages", async () => {
+    const projectsDir = await makeTempDir("cursor-watch-");
+    const transcriptDir = join(projectsDir, "proj", "agent-transcripts", "live-1");
+    const transcriptPath = join(transcriptDir, "live-1.jsonl");
+    await mkdir(transcriptDir, { recursive: true });
+    await writeFile(
+      transcriptPath,
+      `${JSON.stringify({
+        role: "user",
+        message: { content: [{ type: "text", text: "<user_query>initial</user_query>" }] },
+      })}\n`,
+    );
+
+    const provider = new CursorProvider({ projectsDir, watchPollMs: 10 });
+    const received: Array<{ role: string; content: string }> = [];
+    const dispose = await provider.watchThread({
+      nativeThreadId: "live-1",
+      emit(message) {
+        received.push(message);
+      },
+    });
+    expect(dispose).toBeTypeOf("function");
+
+    const duplicateUser = JSON.stringify({
+      role: "user",
+      message: {
+        content: [
+          {
+            type: "text",
+            text: [
+              "<timestamp>Monday, Jul 20, 2026, 5:24 PM (UTC+8)</timestamp>",
+              "<user_query>",
+              "继续执行",
+              "</user_query>",
+            ].join("\n"),
+          },
+        ],
+      },
+    });
+    await appendFile(
+      transcriptPath,
+      [
+        duplicateUser,
+        duplicateUser,
+        JSON.stringify({
+          role: "assistant",
+          message: { content: [{ type: "text", text: "正在处理" }] },
+        }),
+        "",
+      ].join("\n"),
+    );
+
+    await waitUntil(() => received.length === 2);
+    expect(received).toEqual([
+      { role: "user", content: "继续执行", createdAt: "2026-07-20T09:24:00.000Z" },
+      { role: "assistant", content: "正在处理", createdAt: undefined },
+    ]);
+    dispose?.();
+    await provider.shutdown();
   });
 });
 
@@ -322,6 +411,36 @@ describe("agent provider app integration", () => {
     expect(assistant).toBeDefined();
   });
 
+  it("passively mirrors provider-owned transcript messages over SSE", async () => {
+    const provider = createFakeProvider("cursor", () => undefined);
+    provider.watchThread = async ({ emit }) => {
+      queueMicrotask(() => {
+        emit({ role: "assistant", content: "desktop cursor update" });
+      });
+      return () => undefined;
+    };
+    const app = createApp({ agentProviders: [provider] });
+
+    const response = await app.request("/v1/threads/cursor:disk-1/runs/stream", {
+      method: "POST",
+      body: JSON.stringify({}),
+      headers: { "content-type": "application/json" },
+    });
+    expect(response.status).toBe(200);
+    const reader = response.body?.getReader();
+    expect(reader).toBeDefined();
+    const decoder = new TextDecoder();
+    let output = "";
+    await waitUntil(async () => {
+      const next = await reader!.read();
+      output += decoder.decode(next.value, { stream: !next.done });
+      return output.includes("desktop cursor update");
+    });
+    expect(output).toContain("thread.message.created");
+    expect(output).toContain("desktop cursor update");
+    await reader?.cancel();
+  });
+
   it("routes provider approvals through the shared approvals endpoint", async () => {
     const decisions: string[] = [];
     const provider = createFakeProvider("claude", async (input) => {
@@ -417,3 +536,17 @@ describe("agent provider app integration", () => {
     expect(sse).toContain("claude exploded");
   });
 });
+
+async function waitUntil(
+  predicate: () => boolean | Promise<boolean>,
+  timeoutMs = 2_000,
+): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (await predicate()) {
+      return;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  throw new Error(`Timed out after ${timeoutMs}ms.`);
+}

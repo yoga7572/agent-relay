@@ -80,9 +80,9 @@ export async function readNormalizedHistory(
 
 /**
  * Strips system-injected wrappers (Cursor's <user_query>/<timestamp>/... tags,
- * [Image] placeholders) so thread titles reflect what the human actually typed.
+ * [Image] placeholders) while preserving the user's message formatting.
  */
-export function cleanUserTitleText(raw: string): string {
+export function cleanUserMessageText(raw: string): string {
   const query = /<user_query>\s*([\s\S]*?)<\/user_query>/.exec(raw);
   const text = query?.[1]?.trim()
     ? query[1]
@@ -92,7 +92,38 @@ export function cleanUserTitleText(raw: string): string {
           " ",
         )
         .replace(/\[Image\]/g, " ");
-  return text.replace(/\s+/g, " ").trim();
+  return text
+    .split("\n")
+    .map((line) => line.trimEnd())
+    .join("\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
+export function cleanUserTitleText(raw: string): string {
+  return cleanUserMessageText(raw).replace(/\s+/g, " ").trim();
+}
+
+/** Cursor can persist the same retried user turn several times without an
+ * assistant message in between. Keep the transcript equivalent to the IDE UI.
+ */
+export function dedupeConsecutiveHistory(
+  entries: NormalizedHistoryEntry[],
+): NormalizedHistoryEntry[] {
+  const deduped: NormalizedHistoryEntry[] = [];
+  for (const entry of entries) {
+    const previous = deduped.at(-1);
+    if (
+      previous &&
+      previous.role === entry.role &&
+      previous.content === entry.content &&
+      entry.role === "user"
+    ) {
+      continue;
+    }
+    deduped.push(entry);
+  }
+  return deduped;
 }
 
 export async function firstUserTitle(

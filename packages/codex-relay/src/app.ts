@@ -3114,15 +3114,6 @@ export function createApp(options: AppOptions = {}) {
         );
       }
       const prompt = parsedRequest.data.prompt;
-      if (!prompt) {
-        return secureJson(
-          c,
-          options.pairing,
-          secureSessionsByTokenHash,
-          apiError("unsupported", "Attaching to a running provider thread requires a prompt."),
-          409,
-        );
-      }
       const nativeThreadId = providerParsedId.nativeId.startsWith("pending-")
         ? ""
         : providerParsedId.nativeId;
@@ -3132,6 +3123,111 @@ export function createApp(options: AppOptions = {}) {
         options.pairing,
         secureSessionsByTokenHash,
       );
+      if (!prompt && nativeThreadId && provider.watchThread) {
+        let disposeWatch: (() => void) | undefined;
+        let keepAlive: ReturnType<typeof setInterval> | undefined;
+        let stopped = false;
+        let watchController: ReadableStreamDefaultController<Uint8Array> | undefined;
+        const stopWatch = () => {
+          if (stopped) {
+            return;
+          }
+          stopped = true;
+          disposeWatch?.();
+          if (keepAlive) {
+            clearInterval(keepAlive);
+          }
+        };
+        const stream = new ReadableStream<Uint8Array>({
+          async start(controller) {
+            watchController = controller;
+            activeStreamControllers.add(controller);
+            sendSse(controller, encoder, secureSession, {
+              type: "thread.state.changed",
+              thread: providerThread,
+            });
+            try {
+              disposeWatch = await provider.watchThread!({
+                nativeThreadId,
+                emit(entry) {
+                  if (stopped) {
+                    return;
+                  }
+                  const currentMessages = messagesByThreadId.get(threadId) ?? [];
+                  const previous = currentMessages.at(-1);
+                  if (
+                    previous?.role === entry.role &&
+                    previous.content === entry.content
+                  ) {
+                    return;
+                  }
+                  const message = appendMessage(messagesByThreadId, threadId, {
+                    role: entry.role,
+                    content: entry.content,
+                    createdAt: entry.createdAt,
+                    state: "completed",
+                  });
+                  const thread = updateThread(threads, messagesByThreadId, threadId, {
+                    state: providerThread.state,
+                    lastError: undefined,
+                  });
+                  sendSse(controller, encoder, secureSession, {
+                    type: "thread.message.created",
+                    thread,
+                    message,
+                  });
+                },
+              });
+              if (!disposeWatch) {
+                throw new Error(`Provider ${provider.name} cannot watch thread ${threadId}.`);
+              }
+              if (stopped) {
+                disposeWatch();
+                return;
+              }
+              keepAlive = setInterval(() => {
+                if (!stopped) {
+                  controller.enqueue(encoder.encode(": keep-alive\n\n"));
+                }
+              }, 15_000);
+            } catch (error) {
+              const thread = updateThread(threads, messagesByThreadId, threadId, {
+                lastError: errorMessage(error),
+              });
+              sendSse(controller, encoder, secureSession, {
+                type: "thread.error",
+                thread,
+                error: apiError("provider_watch_failed", errorMessage(error)).error,
+              });
+              stopWatch();
+              activeStreamControllers.delete(controller);
+              closeSseController(controller);
+            }
+          },
+          cancel() {
+            stopWatch();
+            if (watchController) {
+              activeStreamControllers.delete(watchController);
+            }
+          },
+        });
+        return new Response(stream, {
+          headers: {
+            "cache-control": "no-cache, no-transform",
+            connection: "keep-alive",
+            "content-type": "text/event-stream; charset=utf-8",
+          },
+        });
+      }
+      if (!prompt) {
+        return secureJson(
+          c,
+          options.pairing,
+          secureSessionsByTokenHash,
+          apiError("unsupported", `Provider ${provider.name} does not support live mirroring.`),
+          409,
+        );
+      }
       const stream = new ReadableStream<Uint8Array>({
         start(controller) {
           activeStreamControllers.add(controller);
@@ -5284,9 +5380,9 @@ function appendMessage(
   messagesByThreadId: Map<string, ChatMessage[]>,
   threadId: string,
   input: Pick<ChatMessage, "role" | "content"> &
-    Partial<Pick<ChatMessage, "details" | "kind" | "state" | "turnId">>,
+    Partial<Pick<ChatMessage, "createdAt" | "details" | "kind" | "state" | "turnId">>,
 ) {
-  const now = new Date().toISOString();
+  const now = input.createdAt ?? new Date().toISOString();
   const message = ChatMessageSchema.parse({
     id: `msg-${crypto.randomUUID()}`,
     threadId,
