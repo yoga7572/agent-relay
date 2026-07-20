@@ -76,6 +76,8 @@ export type ProviderHookEvent = {
   nativeThreadId: string;
   transcriptPath?: string;
   workspaceRoots?: string[];
+  /** Event body text (e.g. afterAgentThought / afterAgentResponse payloads). */
+  text?: string;
 };
 
 export type ProviderRunInput = {

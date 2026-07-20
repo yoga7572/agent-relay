@@ -171,6 +171,51 @@ export async function watchNormalizedHistory(input: {
 }
 
 /**
+ * Cursor's exported transcript fuses thought summaries into the same text
+ * block as the visible reply (no structural marker survives the export).
+ * Given the exact thought texts reported by the editor's afterAgentThought
+ * hook, split those segments back out as collapsed thinking entries instead
+ * of leaking them into the chat body.
+ */
+export function splitFusedThinkingEntries(
+  entry: NormalizedHistoryEntry,
+  thoughts: readonly string[],
+): NormalizedHistoryEntry[] {
+  if (entry.role !== "assistant" || (entry.kind && entry.kind !== "chat") || !entry.content) {
+    return [entry];
+  }
+  const candidates = [...new Set(thoughts.map((thought) => thought.trim()).filter(Boolean))]
+    .filter((thought) => thought.length >= 24)
+    .sort((a, b) => b.length - a.length);
+  let remaining = entry.content.trimEnd();
+  const trailingThoughts: string[] = [];
+  const used = new Set<string>();
+  while (remaining) {
+    const thought = candidates.find(
+      (candidate) => !used.has(candidate) && remaining.endsWith(candidate),
+    );
+    if (!thought) {
+      break;
+    }
+    used.add(thought);
+    trailingThoughts.unshift(thought);
+    remaining = remaining.slice(0, -thought.length).trimEnd();
+  }
+  if (trailingThoughts.length === 0) {
+    return [entry];
+  }
+  return [
+    ...(remaining ? [{ ...entry, content: remaining }] : []),
+    ...trailingThoughts.map((content) => ({
+      role: "reasoning" as const,
+      kind: "thinking" as const,
+      content,
+      state: "completed" as const,
+    })),
+  ];
+}
+
+/**
  * Strips system-injected wrappers (Cursor's <user_query>/<timestamp>/... tags,
  * [Image] placeholders) while preserving the user's message formatting.
  */

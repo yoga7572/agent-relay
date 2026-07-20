@@ -12,6 +12,7 @@ import {
   listSubdirectories,
   parseJsonLine,
   readNormalizedHistory,
+  splitFusedThinkingEntries,
   textFromContentBlocks,
   watchNormalizedHistory,
   type NormalizedHistoryEntry,
@@ -47,6 +48,7 @@ const HOOK_RUNNING_EVENTS: ReadonlySet<string> = new Set([
   "subagentStop",
 ]);
 const HOOK_IDLE_EVENTS: ReadonlySet<string> = new Set(["stop", "sessionEnd"]);
+const HOOK_THOUGHT_EVENTS: ReadonlySet<string> = new Set(["afterAgentThought"]);
 
 function normalizeCursorHistoryLine(line: string): NormalizedHistoryEntry[] {
   const record = parseJsonLine(line);
@@ -139,6 +141,7 @@ export class CursorProvider implements AgentProvider {
     provider: "cursor",
     runningEvents: HOOK_RUNNING_EVENTS,
     idleEvents: HOOK_IDLE_EVENTS,
+    thoughtEvents: HOOK_THOUGHT_EVENTS,
   });
   private nextEphemeralKey = 0;
 
@@ -244,7 +247,7 @@ export class CursorProvider implements AgentProvider {
       return undefined;
     }
     const messages = dedupeConsecutiveHistory(
-      await readNormalizedHistory(path, normalizeCursorHistoryLine),
+      await readNormalizedHistory(path, this.historyNormalizer(nativeThreadId)),
     );
     return { messages };
   }
@@ -284,7 +287,7 @@ export class CursorProvider implements AgentProvider {
 
     const watcher = await watchNormalizedHistory({
       path,
-      normalize: normalizeCursorHistoryLine,
+      normalize: this.historyNormalizer(input.nativeThreadId),
       emit: input.emit,
       pollMs: this.watchPollMs,
       onError: (error) => {
@@ -307,6 +310,13 @@ export class CursorProvider implements AgentProvider {
     };
     this.watchDisposers.add(dispose);
     return dispose;
+  }
+
+  private historyNormalizer(nativeThreadId: string) {
+    return (line: string): NormalizedHistoryEntry[] =>
+      normalizeCursorHistoryLine(line).flatMap((entry) =>
+        splitFusedThinkingEntries(entry, this.hookActivity.thoughts(nativeThreadId)),
+      );
   }
 
   async runTurn(input: ProviderRunInput): Promise<void> {

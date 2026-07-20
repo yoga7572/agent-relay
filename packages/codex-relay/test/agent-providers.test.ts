@@ -397,12 +397,42 @@ describe("CursorProvider session store", () => {
       transcriptPath,
       `${JSON.stringify({
         role: "assistant",
-        message: { content: [{ type: "text", text: "构建通过" }] },
+        message: {
+          content: [
+            {
+              type: "text",
+              text: "构建通过\n\n两份调研报告已经整理完成，现在我需要给用户做个总结汇报。",
+            },
+          ],
+        },
       })}\n`,
     );
-    provider.notifyHookEvent({ hookEventName: "afterAgentResponse", nativeThreadId: "hooked-1" });
-    await waitUntil(() => received.length === 1);
-    expect(received[0]).toMatchObject({ role: "assistant", content: "构建通过" });
+    provider.notifyHookEvent({
+      hookEventName: "afterAgentThought",
+      nativeThreadId: "hooked-1",
+      text: "两份调研报告已经整理完成，现在我需要给用户做个总结汇报。",
+    });
+    await waitUntil(() => received.length === 2);
+    expect(received).toMatchObject([
+      { role: "assistant", kind: "chat", content: "构建通过" },
+      {
+        role: "reasoning",
+        kind: "thinking",
+        content: "两份调研报告已经整理完成，现在我需要给用户做个总结汇报。",
+      },
+    ]);
+
+    const history = await provider.readThreadHistory("hooked-1");
+    expect(history?.messages.at(-2)).toMatchObject({
+      role: "assistant",
+      kind: "chat",
+      content: "构建通过",
+    });
+    expect(history?.messages.at(-1)).toMatchObject({
+      role: "reasoning",
+      kind: "thinking",
+      content: "两份调研报告已经整理完成，现在我需要给用户做个总结汇报。",
+    });
 
     dispose?.();
     await provider.shutdown();
@@ -876,9 +906,10 @@ describe("agent provider app integration", () => {
     const app = createApp({ agentProviders: [provider], hookSecret: "local-secret" });
     const payload = JSON.stringify({
       conversation_id: "conv-9",
-      hook_event_name: "afterAgentResponse",
+      hook_event_name: "afterAgentThought",
       transcript_path: "/tmp/conv-9.jsonl",
       workspace_roots: ["/tmp/repo"],
+      text: "Need to summarize the result.",
     });
 
     // Wrong or missing secret is rejected without touching the provider.
@@ -901,10 +932,11 @@ describe("agent provider app integration", () => {
     expect(accepted.status).toBe(200);
     expect(events).toEqual([
       {
-        hookEventName: "afterAgentResponse",
+        hookEventName: "afterAgentThought",
         nativeThreadId: "conv-9",
         transcriptPath: "/tmp/conv-9.jsonl",
         workspaceRoots: ["/tmp/repo"],
+        text: "Need to summarize the result.",
       },
     ]);
 

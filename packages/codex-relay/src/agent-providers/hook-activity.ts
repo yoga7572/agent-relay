@@ -8,7 +8,11 @@ type HookActivityEntry = {
   running: boolean;
   transcriptPath?: string;
   updatedAt: number;
+  /** Recent thought texts reported by the editor, newest last. */
+  thoughts: string[];
 };
+
+const MAX_TRACKED_THOUGHTS = 16;
 
 /**
  * Shared editor-hook liveness tracker used by providers (Cursor hooks.json,
@@ -27,6 +31,8 @@ export class HookActivityTracker {
       runningEvents: ReadonlySet<string>;
       /** Event names that mean the turn/session ended. */
       idleEvents: ReadonlySet<string>;
+      /** Event names whose text payload is a completed thought block. */
+      thoughtEvents?: ReadonlySet<string>;
     },
   ) {}
 
@@ -45,10 +51,18 @@ export class HookActivityTracker {
       : this.options.runningEvents.has(event.hookEventName)
         ? true
         : (previous?.running ?? false);
+    const thoughts = previous?.thoughts ?? [];
+    if (this.options.thoughtEvents?.has(event.hookEventName) && event.text?.trim()) {
+      thoughts.push(event.text.trim());
+      if (thoughts.length > MAX_TRACKED_THOUGHTS) {
+        thoughts.splice(0, thoughts.length - MAX_TRACKED_THOUGHTS);
+      }
+    }
     this.activity.set(nativeId, {
       running,
       transcriptPath: transcriptPath ?? previous?.transcriptPath,
       updatedAt: Date.now(),
+      thoughts,
     });
     for (const poke of this.pokes.get(nativeId) ?? []) {
       poke();
@@ -70,6 +84,11 @@ export class HookActivityTracker {
 
   transcriptPath(nativeThreadId: string): string | undefined {
     return this.activity.get(nativeThreadId)?.transcriptPath;
+  }
+
+  /** Recent completed thought texts reported by the editor, newest last. */
+  thoughts(nativeThreadId: string): readonly string[] {
+    return this.activity.get(nativeThreadId)?.thoughts ?? [];
   }
 
   /** Conversations known only through hooks (e.g. transcripts outside scan roots). */

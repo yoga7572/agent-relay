@@ -960,6 +960,7 @@ export function createApp(options: AppOptions = {}) {
       workspaceRoots: Array.isArray(payload.workspace_roots)
         ? payload.workspace_roots.filter((root): root is string => typeof root === "string")
         : undefined,
+      text: typeof payload.text === "string" ? payload.text.slice(0, 65_536) : undefined,
     });
     return c.json({ ok: true });
   });
