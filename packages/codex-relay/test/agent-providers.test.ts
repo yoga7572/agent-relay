@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { ClaudeProvider } from "../src/agent-providers/claude.js";
 import { CursorProvider } from "../src/agent-providers/cursor.js";
+import { cleanUserTitleText } from "../src/agent-providers/session-files.js";
 import {
   parsePrefixedThreadId,
   prefixedThreadId,
@@ -35,6 +36,17 @@ describe("prefixed thread ids", () => {
       nativeId: "abc-123",
     });
     expect(parsePrefixedThreadId("cursor:u-1")).toEqual({ provider: "cursor", nativeId: "u-1" });
+  });
+
+  it("cleans system wrappers out of user titles", () => {
+    expect(cleanUserTitleText("<user_query>修复登录跳转</user_query>")).toBe("修复登录跳转");
+    expect(
+      cleanUserTitleText("<timestamp>Monday, Jul 20, 2026, 2:30 PM</timestamp>继续做切片"),
+    ).toBe("继续做切片");
+    expect(cleanUserTitleText("[Image] <image_files>a.png</image_files> 看看这个报错")).toBe(
+      "看看这个报错",
+    );
+    expect(cleanUserTitleText("plain prompt")).toBe("plain prompt");
   });
 
   it("rejects non-provider ids", () => {

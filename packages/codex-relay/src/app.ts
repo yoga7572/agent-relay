@@ -167,6 +167,7 @@ import {
 import { resolveWorkspaceTerminalShell } from "./workspace-terminal-shell.js";
 import { ClaudeProvider } from "./agent-providers/claude.js";
 import { CursorProvider } from "./agent-providers/cursor.js";
+import { cleanUserTitleText } from "./agent-providers/session-files.js";
 import {
   parsePrefixedThreadId,
   prefixedThreadId,
@@ -479,12 +480,15 @@ export function createApp(options: AppOptions = {}) {
         ? cachedMessages
         : historyMessages;
     const firstUserMessage = messages.find((message) => message.role === "user");
+    const cleanedTitleSource = firstUserMessage
+      ? cleanUserTitleText(firstUserMessage.content)
+      : undefined;
     const thread =
       known ??
       ThreadSummarySchema.parse({
         id: threadId,
         provider: parsedId.provider,
-        title: titleFromPrompt(firstUserMessage?.content) ?? `${parsedId.provider} thread`,
+        title: titleFromPrompt(cleanedTitleSource) ?? `${parsedId.provider} thread`,
         createdAt: messages[0]?.createdAt ?? new Date().toISOString(),
         updatedAt: messages.at(-1)?.createdAt ?? new Date().toISOString(),
         state: "idle",

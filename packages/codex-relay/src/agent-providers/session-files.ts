@@ -78,6 +78,23 @@ export async function readNormalizedHistory(
   return entries;
 }
 
+/**
+ * Strips system-injected wrappers (Cursor's <user_query>/<timestamp>/... tags,
+ * [Image] placeholders) so thread titles reflect what the human actually typed.
+ */
+export function cleanUserTitleText(raw: string): string {
+  const query = /<user_query>\s*([\s\S]*?)<\/user_query>/.exec(raw);
+  const text = query?.[1]?.trim()
+    ? query[1]
+    : raw
+        .replace(
+          /<(timestamp|image_files|attached_files|system_reminder|system_notification|additional_data|current_file|open_and_recently_viewed_files)>[\s\S]*?<\/\1>/g,
+          " ",
+        )
+        .replace(/\[Image\]/g, " ");
+  return text.replace(/\s+/g, " ").trim();
+}
+
 export async function firstUserTitle(
   path: string,
   normalize: JsonlLineNormalizer,
@@ -89,8 +106,11 @@ export async function firstUserTitle(
     for await (const line of lines) {
       scanned += 1;
       const entry = normalize(line);
-      if (entry?.role === "user" && entry.content.trim()) {
-        return entry.content.trim().replace(/\s+/g, " ").slice(0, 80);
+      if (entry?.role === "user") {
+        const cleaned = cleanUserTitleText(entry.content);
+        if (cleaned) {
+          return cleaned.slice(0, 80);
+        }
       }
       if (scanned >= TITLE_SCAN_MAX_LINES) {
         return undefined;
