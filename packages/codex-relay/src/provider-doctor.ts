@@ -8,11 +8,15 @@ import {
   ProviderDoctorResponseSchema,
   type AgentProviderName,
   type CodexRemoteDoctorCheck,
+  type CodexRealtimeDoctorCheck,
   type ProviderDoctorCheck,
   type ProviderDoctorResponse,
 } from "./api-schema.js";
 import { resolveCodexAppServerMode } from "./codex-binary.js";
-import { loadCodexProviderEnvironment } from "./codex-provider-env.js";
+import {
+  loadCodexProviderEnvironment,
+  readActiveCodexProviderConfig,
+} from "./codex-provider-env.js";
 
 const execFileAsync = promisify(execFile);
 const macosDesktopCodex = "/Applications/ChatGPT.app/Contents/Resources/codex";
@@ -54,7 +58,58 @@ export async function runProviderDoctor(
     checkedAt: new Date().toISOString(),
     providers,
     codexRemote: codex.remote,
+    codexRealtime: await doctorCodexRealtime(env, runCommand, codex.provider),
   });
+}
+
+async function doctorCodexRealtime(
+  env: NodeJS.ProcessEnv,
+  runCommand: ProviderDoctorCommandRunner,
+  provider: ProviderDoctorCheck,
+): Promise<CodexRealtimeDoctorCheck> {
+  const config = readActiveCodexProviderConfig({ env });
+  if (provider.status !== "ready") {
+    return {
+      status: "unavailable",
+      provider: config?.modelProvider,
+      baseUrl: config?.baseUrl,
+      featureEnabled: false,
+      message: "Codex realtime requires a ready Codex provider.",
+    };
+  }
+
+  const binary = env.CODEX_BIN?.trim() || "codex";
+  const features = await probeCommand(runCommand, binary, ["features", "list"]);
+  const featureEnabled =
+    features.ok && /^realtime_conversation\s+.+\s+true\s*$/mu.test(features.output);
+  if (config?.modelProvider === "proxy") {
+    return {
+      status: "unavailable",
+      provider: config.modelProvider,
+      baseUrl: config.baseUrl,
+      featureEnabled,
+      message:
+        "Proxy Responses turns are ready, but proxy.test does not expose the Codex realtime WebSocket endpoint (live probe returned HTTP 404).",
+      action: "Keep realtime disabled; use normal streamed turns through proxy.test.",
+    };
+  }
+  if (!featureEnabled) {
+    return {
+      status: "action_required",
+      provider: config?.modelProvider,
+      baseUrl: config?.baseUrl,
+      featureEnabled: false,
+      message: "Codex realtime conversation is an upstream experimental feature and is disabled.",
+      action: "Enable realtime_conversation only with a provider that exposes realtime WebSocket.",
+    };
+  }
+  return {
+    status: "ready",
+    provider: config?.modelProvider,
+    baseUrl: config?.baseUrl,
+    featureEnabled: true,
+    message: "Codex realtime conversation is enabled for the active provider.",
+  };
 }
 
 async function doctorCodex(

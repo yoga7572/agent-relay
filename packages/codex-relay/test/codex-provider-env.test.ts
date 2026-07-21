@@ -4,7 +4,10 @@ import { join } from "node:path";
 
 import { describe, expect, it } from "vitest";
 
-import { loadCodexProviderEnvironment } from "../src/codex-provider-env.js";
+import {
+  loadCodexProviderEnvironment,
+  readActiveCodexProviderConfig,
+} from "../src/codex-provider-env.js";
 
 describe("Codex provider environment", () => {
   it("loads only model-provider keys from the Codex environment file", () => {
@@ -41,6 +44,11 @@ IGNORED_KEY=ignored-secret
       PROXY_KEY: "proxy-secret",
     });
     expect(JSON.stringify(result)).not.toContain("secret");
+    expect(readActiveCodexProviderConfig({ codexHome })).toEqual({
+      baseUrl: "https://proxy.test",
+      modelProvider: "proxy",
+      wireApi: undefined,
+    });
   });
 
   it("preserves inherited values and reports a missing configured key", () => {

@@ -199,6 +199,18 @@ export default function SettingsScreen() {
               },
             ]
           : []),
+        ...(providerDoctorQuery.data.codexRealtime
+          ? [
+              {
+                ...providerDoctorQuery.data.codexRealtime,
+                key: "codex-realtime",
+                label: "Codex Realtime",
+                version: providerDoctorQuery.data.codexRealtime.featureEnabled
+                  ? "enabled"
+                  : "disabled",
+              },
+            ]
+          : []),
       ]
     : undefined;
   const codexPlugins = (codexPluginsQuery.data?.marketplaces ?? [])

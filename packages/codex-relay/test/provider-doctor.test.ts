@@ -163,6 +163,30 @@ describe("provider doctor", () => {
     });
   });
 
+  it("reports the Proxy realtime websocket gap without blocking Responses turns", async () => {
+    const home = codexHomeWithProviderKey("PROXY_KEY");
+    writeFileSync(join(home, ".env"), "PROXY_KEY=fixture-secret\n", {
+      encoding: "utf8",
+      mode: 0o600,
+    });
+    const result = await runProviderDoctor({
+      env: { CODEX_HOME: home, CODEX_RELAY_APP_SERVER_MODE: "daemon" },
+      runCommand: healthyCommandRunner({
+        "codex features list": "realtime_conversation under development true",
+      }),
+    });
+
+    expect(result.providers[0]).toMatchObject({ provider: "codex", status: "ready" });
+    expect(result.codexRealtime).toMatchObject({
+      status: "unavailable",
+      provider: "proxy",
+      baseUrl: "https://proxy.test",
+      featureEnabled: true,
+      message: expect.stringContaining("HTTP 404"),
+    });
+    expect(JSON.stringify(result)).not.toContain("fixture-secret");
+  });
+
   it("reports disabled and enabled official Codex Remote Control", async () => {
     const runCommand = healthyCommandRunner();
     const baseEnv = {

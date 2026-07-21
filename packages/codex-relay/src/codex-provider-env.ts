@@ -8,6 +8,30 @@ export type CodexProviderEnvironmentResult = {
   missingKeys: string[];
 };
 
+export type ActiveCodexProviderConfig = {
+  baseUrl?: string;
+  modelProvider: string;
+  wireApi?: string;
+};
+
+export function readActiveCodexProviderConfig(
+  options: { codexHome?: string; env?: NodeJS.ProcessEnv } = {},
+): ActiveCodexProviderConfig | undefined {
+  const env = options.env ?? process.env;
+  const codexHome = options.codexHome ?? env.CODEX_HOME?.trim() ?? join(homedir(), ".codex");
+  const config = readOptionalFile(join(codexHome, "config.toml"));
+  const modelProvider = activeModelProvider(config);
+  if (!modelProvider) {
+    return undefined;
+  }
+  const fields = providerFields(config, modelProvider);
+  return {
+    modelProvider,
+    baseUrl: fields.get("base_url"),
+    wireApi: fields.get("wire_api"),
+  };
+}
+
 export function loadCodexProviderEnvironment(
   options: {
     codexHome?: string;
@@ -77,6 +101,28 @@ function activeModelProvider(config: string) {
     }
   }
   return undefined;
+}
+
+function providerFields(config: string, modelProvider: string) {
+  const fields = new Map<string, string>();
+  let inProvider = false;
+  for (const rawLine of config.split(/\r?\n/u)) {
+    const line = rawLine.trim();
+    const section = line.startsWith("[") && line.endsWith("]") ? line.slice(1, -1) : undefined;
+    if (section) {
+      const provider = section.match(/^model_providers\.(.+)$/u)?.[1]?.replace(/^["']|["']$/gu, "");
+      inProvider = provider === modelProvider;
+      continue;
+    }
+    if (!inProvider) {
+      continue;
+    }
+    const match = line.match(/^([a-z_]+)\s*=\s*["']([^"']*)["']/u);
+    if (match?.[1] && match[2] !== undefined) {
+      fields.set(match[1], match[2]);
+    }
+  }
+  return fields;
 }
 
 function parseDotEnv(source: string) {

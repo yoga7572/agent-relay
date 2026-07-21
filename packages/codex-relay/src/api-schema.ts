@@ -324,11 +324,21 @@ export const CodexRemoteDoctorCheckSchema = z.object({
   action: z.string().min(1).optional(),
 });
 
+export const CodexRealtimeDoctorCheckSchema = z.object({
+  status: ProviderDoctorStatusSchema,
+  provider: z.string().min(1).optional(),
+  baseUrl: z.string().url().optional(),
+  featureEnabled: z.boolean().default(false),
+  message: z.string().min(1),
+  action: z.string().min(1).optional(),
+});
+
 export const ProviderDoctorResponseSchema = z.object({
   ok: z.boolean(),
   checkedAt: IsoDateTimeSchema,
   providers: z.array(ProviderDoctorCheckSchema).length(AgentProviderNameSchema.options.length),
   codexRemote: CodexRemoteDoctorCheckSchema.optional(),
+  codexRealtime: CodexRealtimeDoctorCheckSchema.optional(),
 });
 
 export const ActiveTurnOriginSchema = z.enum(["relay", "external"]);
@@ -969,6 +979,7 @@ export type PendingInputRequestOption = z.infer<typeof PendingInputRequestOption
 export type AgentProviderName = z.infer<typeof AgentProviderNameSchema>;
 export type ProviderDoctorCheck = z.infer<typeof ProviderDoctorCheckSchema>;
 export type CodexRemoteDoctorCheck = z.infer<typeof CodexRemoteDoctorCheckSchema>;
+export type CodexRealtimeDoctorCheck = z.infer<typeof CodexRealtimeDoctorCheckSchema>;
 export type ProviderDoctorResponse = z.infer<typeof ProviderDoctorResponseSchema>;
 export type ChatMessage = z.infer<typeof ChatMessageSchema>;
 export type ThreadSummary = z.infer<typeof ThreadSummarySchema>;
