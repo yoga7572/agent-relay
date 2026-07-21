@@ -68,6 +68,8 @@ pnpm --filter codex-relay dev -- --codex-desktop
 
 Fully quit and reopen Codex Desktop once after enabling this mode. New terminal TUIs can then attach with `codex resume --remote unix://`; an already-running Desktop or TUI process keeps its original connection until restarted.
 
+Agent Relay uses the same custom provider as Codex App/CLI. It reads the active `model_provider` and its `env_key` from `~/.codex/config.toml`, then loads only that key from the mode-0600 `~/.codex/.env` before starting or attaching app-server. Provider secret values are never copied into logs or diagnostics.
+
 If you only need mobile and a terminal TUI to share a relay-owned app-server, start the relay with:
 
 ```sh

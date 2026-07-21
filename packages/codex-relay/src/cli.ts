@@ -11,6 +11,7 @@ import { fileURLToPath } from "node:url";
 
 import { apiPaths, type ProviderDoctorResponse } from "./api-schema.js";
 import { readRunningRelayPid } from "./background-process.js";
+import { loadCodexProviderEnvironment } from "./codex-provider-env.js";
 import { createTursoPairingSessionStore } from "./pairing-store.js";
 import { getConnectUrlGuidance } from "./pairing-url-candidates.js";
 import { runProviderDoctor } from "./provider-doctor.js";
@@ -20,6 +21,7 @@ import { codexRelayDataPath, codexRelayHome, legacyCodexRelayDataPath } from "./
 // Fork note: never print "npx codex-relay@latest" here. That resolves to the
 // upstream npm package, which lacks this fork's multi-provider features.
 const npxCommand = "pnpm --filter codex-relay dev --";
+loadCodexProviderEnvironment();
 
 type ServerState = {
   connectUrl?: string;

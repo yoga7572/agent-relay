@@ -135,6 +135,8 @@ Start the relay and automatically approve mobile pairing requests. Use this only
 
 The relay listens on `0.0.0.0:8787` by default. Configure it with environment variables:
 
+For custom Codex providers, the relay mirrors Codex App/CLI configuration: it resolves the active `model_provider` and `env_key` from `~/.codex/config.toml` and loads only that key from `~/.codex/.env` without logging the value.
+
 | Variable                               | Purpose                                                                                            |
 | -------------------------------------- | -------------------------------------------------------------------------------------------------- |
 | `PORT`                                 | Server port. Defaults to `8787`.                                                                   |

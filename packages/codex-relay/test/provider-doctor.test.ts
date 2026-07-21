@@ -118,6 +118,24 @@ describe("provider doctor", () => {
     });
   });
 
+  it("reports a missing custom model-provider API key without exposing env values", async () => {
+    const codexHome = codexHomeWithProviderKey("PROXY_KEY");
+    const runCommand = healthyCommandRunner();
+
+    const result = await runProviderDoctor({
+      env: { CODEX_HOME: codexHome },
+      runCommand,
+    });
+
+    expect(result.providers[0]).toMatchObject({
+      provider: "codex",
+      status: "action_required",
+      message: "Codex model provider credentials are missing: PROXY_KEY.",
+      action: "Add PROXY_KEY to `~/.codex/.env` with file mode 0600.",
+    });
+    expect(JSON.stringify(result)).not.toContain("proxy-secret");
+  });
+
   it("flags Desktop and managed app-server version drift", async () => {
     const runCommand = healthyCommandRunner({
       "/desktop/codex --version": "codex-cli 0.145.0-alpha.18",
@@ -228,6 +246,16 @@ function codexHome(remoteControlEnabled: boolean) {
   writeFileSync(
     join(daemonPath, "settings.json"),
     JSON.stringify({ remoteControlEnabled }),
+    "utf8",
+  );
+  return path;
+}
+
+function codexHomeWithProviderKey(key: string) {
+  const path = mkdtempSync(join(tmpdir(), "agent-relay-doctor-provider-"));
+  writeFileSync(
+    join(path, "config.toml"),
+    `model_provider = "proxy"\n[model_providers.proxy]\nbase_url = "https://proxy.test"\nenv_key = "${key}"\n`,
     "utf8",
   );
   return path;

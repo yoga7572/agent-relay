@@ -12,6 +12,7 @@ import {
   type ProviderDoctorResponse,
 } from "./api-schema.js";
 import { resolveCodexAppServerMode } from "./codex-binary.js";
+import { loadCodexProviderEnvironment } from "./codex-provider-env.js";
 
 const execFileAsync = promisify(execFile);
 const macosDesktopCodex = "/Applications/ChatGPT.app/Contents/Resources/codex";
@@ -71,6 +72,24 @@ async function doctorCodex(
     return {
       provider,
       remote: remoteUnavailable("Codex CLI is unavailable.", provider.action),
+    };
+  }
+
+  const providerEnvironment = loadCodexProviderEnvironment({ env });
+  if (providerEnvironment.missingKeys.length > 0) {
+    const keys = providerEnvironment.missingKeys.join(", ");
+    const provider = actionRequired(
+      "codex",
+      firstLine(version.output),
+      `Codex model provider credentials are missing: ${keys}.`,
+      `Add ${keys} to \`~/.codex/.env\` with file mode 0600.`,
+    );
+    return {
+      provider,
+      remote: remoteUnavailable(
+        "Codex model provider credentials are incomplete.",
+        provider.action,
+      ),
     };
   }
 
