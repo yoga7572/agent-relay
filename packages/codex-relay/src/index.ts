@@ -12,6 +12,7 @@ import { CodexAppServerClient } from "./app-server.js";
 import {
   resolveCodexAppServerMode,
   resolveCodexSharedAppServerRemoteAddress,
+  resolveCodexSharedAppServerSocketPath,
 } from "./codex-binary.js";
 import { isRelayDebugEnabled, relayDebugLog } from "./debug-log.js";
 import {
@@ -173,7 +174,11 @@ serve(
         pairingPayload,
         port: info.port,
         sharedAppServerRemoteAddress:
-          appServerMode === "stdio" ? undefined : resolveCodexSharedAppServerRemoteAddress(),
+          appServerMode === "stdio"
+            ? undefined
+            : resolveCodexSharedAppServerSocketPath()
+              ? `unix://${resolveCodexSharedAppServerSocketPath()}`
+              : resolveCodexSharedAppServerRemoteAddress(),
       }),
     );
   },

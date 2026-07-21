@@ -14,6 +14,7 @@ import {
   resolveCodexSharedAppServerAuthToken,
   resolveCodexSharedAppServerConnectAddress,
   resolveCodexSharedAppServerRemoteAddress,
+  resolveCodexSharedAppServerSocketPath,
   resolveCodexSharedAppServerSpawn,
 } from "./codex-binary.js";
 import { relayDebugLog } from "./debug-log.js";
@@ -1036,6 +1037,10 @@ async function waitForSharedCodexAppServer(remoteAddress: string) {
 }
 
 function sharedCodexAppServerSocketPath() {
+  const configuredPath = resolveCodexSharedAppServerSocketPath();
+  if (configuredPath) {
+    return configuredPath;
+  }
   return join(
     process.env.CODEX_HOME?.trim() || join(homedir(), ".codex"),
     "app-server-control",

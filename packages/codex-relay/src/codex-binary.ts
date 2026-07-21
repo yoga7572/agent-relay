@@ -1,12 +1,13 @@
 import { createHash } from "node:crypto";
 import { isIP } from "node:net";
 import { platform as currentPlatform } from "node:os";
-import { extname } from "node:path";
+import { extname, isAbsolute } from "node:path";
 
 const stdioAppServerArgs = ["app-server", "--listen", "stdio://"] as const;
 const managedAppServerArgs = ["app-server", "daemon", "start"] as const;
 const sharedWindowsServerUrl = "ws://127.0.0.1:8788";
 const sharedAppServerRemoteEnv = "CODEX_RELAY_APP_SERVER_REMOTE";
+const sharedAppServerSocketPathEnv = "CODEX_RELAY_APP_SERVER_SOCKET_PATH";
 const sharedAppServerTokenEnv = "CODEX_RELAY_APP_SERVER_AUTH_TOKEN";
 const windowsShellExtensions = new Set([".bat", ".cmd"]);
 
@@ -68,10 +69,13 @@ export function resolveCodexSharedAppServerSpawn(
   const env = input.env ?? process.env;
   const isWindows = platform === "win32";
   const remoteAddress = resolveCodexSharedAppServerRemoteAddress(platform, env);
+  const socketPath = resolveCodexSharedAppServerSocketPath(env);
+  const listenAddress =
+    remoteAddress === "unix://" && socketPath ? `unix://${socketPath}` : remoteAddress;
 
   return {
     command,
-    args: ["app-server", "--listen", remoteAddress, ...sharedAppServerAuthArgs(remoteAddress, env)],
+    args: ["app-server", "--listen", listenAddress, ...sharedAppServerAuthArgs(remoteAddress, env)],
     shell: isWindows && shouldUseWindowsShell(command),
     windowsHide: isWindows,
   };
@@ -137,6 +141,17 @@ export function resolveCodexSharedAppServerAuthToken(env: NodeJS.ProcessEnv = pr
     throw new Error(`${sharedAppServerTokenEnv} must contain at least 32 bytes.`);
   }
   return token;
+}
+
+export function resolveCodexSharedAppServerSocketPath(env: NodeJS.ProcessEnv = process.env) {
+  const socketPath = env[sharedAppServerSocketPathEnv]?.trim();
+  if (!socketPath) {
+    return undefined;
+  }
+  if (!isAbsolute(socketPath)) {
+    throw new Error(`${sharedAppServerSocketPathEnv} must be an absolute path.`);
+  }
+  return socketPath;
 }
 
 function resolveCodexBinary(env: NodeJS.ProcessEnv) {

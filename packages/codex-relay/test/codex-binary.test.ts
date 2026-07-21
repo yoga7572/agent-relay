@@ -74,6 +74,23 @@ describe("Codex app-server spawn resolution", () => {
     });
   });
 
+  it("listens on an isolated desktop Unix socket when configured", () => {
+    expect(
+      resolveCodexSharedAppServerSpawn({
+        env: {
+          CODEX_BIN: "/Applications/ChatGPT.app/Contents/Resources/codex",
+          CODEX_RELAY_APP_SERVER_SOCKET_PATH: "/tmp/agent-relay.sock",
+        },
+        platform: "darwin",
+      }),
+    ).toEqual({
+      command: "/Applications/ChatGPT.app/Contents/Resources/codex",
+      args: ["app-server", "--listen", "unix:///tmp/agent-relay.sock"],
+      shell: false,
+      windowsHide: false,
+    });
+  });
+
   it("rejects unknown app-server modes", () => {
     expect(() => resolveCodexAppServerMode({ CODEX_RELAY_APP_SERVER_MODE: "shared" })).toThrow(
       'Expected "stdio", "socket", or "daemon"',

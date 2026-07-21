@@ -2,7 +2,7 @@
 
 import { Command } from "@commander-js/extra-typings";
 import qrcode from "qrcode-terminal";
-import { execFileSync, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import { closeSync, openSync } from "node:fs";
 import { access, mkdir, readFile, rm, unlink } from "node:fs/promises";
 import { dirname } from "node:path";
@@ -11,6 +11,7 @@ import { fileURLToPath } from "node:url";
 
 import { apiPaths, type ProviderDoctorResponse } from "./api-schema.js";
 import { readRunningRelayPid } from "./background-process.js";
+import { installCodexDesktopIntegration } from "./codex-desktop.js";
 import { loadCodexProviderEnvironment } from "./codex-provider-env.js";
 import { createTursoPairingSessionStore } from "./pairing-store.js";
 import { getConnectUrlGuidance } from "./pairing-url-candidates.js";
@@ -48,7 +49,7 @@ const program = new Command()
   )
   .option(
     "--codex-desktop",
-    "use the managed Codex app-server daemon shared by Agent Relay, Codex Desktop, and CLI",
+    "use one Codex app-server shared by Agent Relay, Codex Desktop, and CLI",
   )
   .option(
     "--dangerously-auto-approve",
@@ -61,7 +62,7 @@ const program = new Command()
 Examples:
   ${npxCommand}              Start the relay and print a pairing QR
   ${npxCommand} --shared-app-server Share live sessions with a connected terminal
-  ${npxCommand} --codex-desktop Share live sessions with Codex Desktop and CLI
+  ${npxCommand} --codex-desktop Share one live app-server with Codex Desktop and CLI
   ${npxCommand} --bg         Start the relay in the background
   ${npxCommand} qr           Print the current pairing QR
   ${npxCommand} doctor       Check provider CLI readiness
@@ -76,8 +77,12 @@ Examples:
       process.env.CODEX_RELAY_DANGEROUSLY_AUTO_APPROVE = "1";
     }
     if (options.codexDesktop) {
-      enableCodexDesktopIntegration();
-      process.env.CODEX_RELAY_APP_SERVER_MODE = "daemon";
+      const integration = installCodexDesktopIntegration();
+      if (integration) {
+        process.env.CODEX_BIN = integration.codexPath;
+        process.env.CODEX_RELAY_APP_SERVER_SOCKET_PATH = integration.socketPath;
+      }
+      process.env.CODEX_RELAY_APP_SERVER_MODE = "socket";
     } else if (options.sharedAppServer) {
       process.env.CODEX_RELAY_APP_SERVER_MODE = "socket";
     }
@@ -160,15 +165,6 @@ function printProviderDoctor(report: ProviderDoctorResponse) {
       console.log(`  Fix: ${report.codexRemote.action}`);
     }
   }
-}
-
-function enableCodexDesktopIntegration() {
-  if (process.platform !== "darwin") {
-    return;
-  }
-  execFileSync("launchctl", ["setenv", "CODEX_APP_SERVER_USE_LOCAL_DAEMON", "1"], {
-    stdio: "ignore",
-  });
 }
 
 async function startBackgroundServer() {
