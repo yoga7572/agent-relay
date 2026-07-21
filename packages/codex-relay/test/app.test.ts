@@ -299,6 +299,79 @@ describe("Agent Relay server routes", () => {
     });
   });
 
+  it("exposes Codex plugin catalog, details, mutations, and apps", async () => {
+    const plugin = {
+      id: "browser@openai-bundled",
+      name: "browser",
+      installed: true,
+      enabled: true,
+      interface: { displayName: "Browser", shortDescription: "Control a browser" },
+    };
+    const appServer = {
+      listPlugins: vi.fn<() => Promise<unknown>>(async () => ({
+        marketplaces: [
+          {
+            name: "openai-bundled",
+            path: "/tmp/marketplace.json",
+            plugins: [plugin],
+          },
+        ],
+        marketplaceLoadErrors: [],
+        featuredPluginIds: [],
+      })),
+      readPlugin: vi.fn<() => Promise<unknown>>(async () => ({
+        plugin: { marketplaceName: "openai-bundled" },
+      })),
+      installPlugin: vi.fn<() => Promise<unknown>>(async () => ({})),
+      uninstallPlugin: vi.fn<() => Promise<unknown>>(async () => ({})),
+      listApps: vi.fn<() => Promise<unknown>>(async () => ({
+        data: [{ id: "calendar", name: "Calendar" }],
+      })),
+    };
+    const app = createApp({
+      appServer: appServer as never,
+      codex: createMockCodex(),
+      workspacePath: "/tmp/codex-relay",
+    });
+
+    const listResponse = await app.request("/v1/codex/plugins?installed=true");
+    const detailResponse = await app.request(
+      "/v1/codex/plugins/browser?marketplacePath=%2Ftmp%2Fmarketplace.json",
+    );
+    const installResponse = await app.request("/v1/codex/plugins/install", {
+      method: "POST",
+      body: JSON.stringify({ pluginName: "browser", marketplacePath: "/tmp/marketplace.json" }),
+      headers: { "content-type": "application/json" },
+    });
+    const uninstallResponse = await app.request("/v1/codex/plugins/browser%40openai-bundled", {
+      method: "DELETE",
+    });
+    const appsResponse = await app.request("/v1/codex/apps");
+
+    expect(listResponse.status).toBe(200);
+    expect(await listResponse.json()).toMatchObject({
+      marketplaces: [{ plugins: [plugin] }],
+    });
+    expect(await detailResponse.json()).toEqual({
+      plugin: { marketplaceName: "openai-bundled" },
+    });
+    expect(await installResponse.json()).toEqual({ ok: true, message: "Installed browser." });
+    expect(await uninstallResponse.json()).toEqual({
+      ok: true,
+      message: "Uninstalled browser@openai-bundled.",
+    });
+    expect(await appsResponse.json()).toEqual({
+      data: [{ id: "calendar", name: "Calendar" }],
+      nextCursor: null,
+    });
+    expect(appServer.listPlugins).toHaveBeenCalledWith(["/tmp/codex-relay"], true);
+    expect(appServer.installPlugin).toHaveBeenCalledWith({
+      pluginName: "browser",
+      marketplacePath: "/tmp/marketplace.json",
+    });
+    expect(appServer.uninstallPlugin).toHaveBeenCalledWith("browser@openai-bundled");
+  });
+
   it("keeps legacy file runtime preferences after server restarts", async () => {
     const workspacePath = "/tmp/codex-relay";
     const preferencesPath = join(

@@ -170,6 +170,26 @@ export type AppServerRateLimits = {
   rateLimitsByLimitId?: Record<string, unknown>;
 };
 
+export type AppServerPlugin = Record<string, unknown> & {
+  enabled?: boolean;
+  id: string;
+  installed?: boolean;
+  interface?: Record<string, unknown> | null;
+  name: string;
+};
+
+export type AppServerPluginMarketplace = Record<string, unknown> & {
+  name: string;
+  path: string;
+  plugins: AppServerPlugin[];
+};
+
+export type AppServerPluginListResponse = Record<string, unknown> & {
+  featuredPluginIds?: string[];
+  marketplaceLoadErrors?: unknown[];
+  marketplaces: AppServerPluginMarketplace[];
+};
+
 export type AppServerThreadGoalStatus =
   | "active"
   | "paused"
@@ -366,6 +386,44 @@ export class CodexAppServerClient {
 
   async readRateLimits() {
     return this.request<AppServerRateLimits>("account/rateLimits/read", null);
+  }
+
+  async listPlugins(cwds: string[], installedOnly = false) {
+    return this.request<AppServerPluginListResponse>(
+      installedOnly ? "plugin/installed" : "plugin/list",
+      installedOnly ? { cwds } : { cwds, marketplaceKinds: ["local"] },
+    );
+  }
+
+  async readPlugin(params: {
+    marketplacePath?: string | null;
+    pluginName: string;
+    remoteMarketplaceName?: string | null;
+  }) {
+    return this.request<{ plugin: Record<string, unknown> }>("plugin/read", params);
+  }
+
+  async installPlugin(params: {
+    marketplacePath?: string | null;
+    pluginName: string;
+    remoteMarketplaceName?: string | null;
+  }) {
+    return this.request<unknown>("plugin/install", params);
+  }
+
+  async uninstallPlugin(pluginId: string) {
+    return this.request<unknown>("plugin/uninstall", { pluginId });
+  }
+
+  async listApps(params: {
+    cursor?: string | null;
+    forceRefetch?: boolean;
+    limit?: number | null;
+  }) {
+    return this.request<{ data: Record<string, unknown>[]; nextCursor?: string | null }>(
+      "app/list",
+      params,
+    );
   }
 
   async startThread(params: AppServerThreadStartParams) {

@@ -383,6 +383,72 @@ export const ListWorkspaceDirectoriesResponseSchema = z.object({
   directories: z.array(WorkspaceDirectoryEntrySchema),
 });
 
+export const CodexPluginInterfaceSchema = z
+  .object({
+    displayName: z.string().min(1).optional(),
+    shortDescription: z.string().optional(),
+    longDescription: z.string().optional(),
+    developerName: z.string().optional(),
+    category: z.string().optional(),
+    capabilities: z.array(z.string()).optional(),
+    brandColor: z.string().nullable().optional(),
+  })
+  .passthrough();
+
+export const CodexPluginSchema = z
+  .object({
+    id: z.string().min(1),
+    name: z.string().min(1),
+    installed: z.boolean().optional(),
+    enabled: z.boolean().optional(),
+    availability: z.string().optional(),
+    authPolicy: z.string().optional(),
+    installPolicy: z.string().optional(),
+    localVersion: z.string().nullable().optional(),
+    version: z.string().nullable().optional(),
+    interface: CodexPluginInterfaceSchema.nullable().optional(),
+    keywords: z.array(z.string()).optional(),
+  })
+  .passthrough();
+
+export const CodexPluginMarketplaceSchema = z
+  .object({
+    name: z.string().min(1),
+    path: z.string().min(1),
+    plugins: z.array(CodexPluginSchema),
+  })
+  .passthrough();
+
+export const CodexPluginListResponseSchema = z
+  .object({
+    marketplaces: z.array(CodexPluginMarketplaceSchema),
+    marketplaceLoadErrors: z.array(z.unknown()).default([]),
+    featuredPluginIds: z.array(z.string()).default([]),
+  })
+  .passthrough();
+
+export const CodexPluginRequestSchema = z.object({
+  pluginName: z.string().trim().min(1),
+  marketplacePath: z.string().trim().min(1).nullable().optional(),
+  remoteMarketplaceName: z.string().trim().min(1).nullable().optional(),
+});
+
+export const CodexPluginDetailResponseSchema = z.object({
+  plugin: z.record(z.string(), z.unknown()),
+});
+
+export const CodexPluginMutationResponseSchema = z.object({
+  ok: z.literal(true),
+  message: z.string().min(1),
+});
+
+export const CodexAppsListResponseSchema = z
+  .object({
+    data: z.array(z.record(z.string(), z.unknown())),
+    nextCursor: z.string().nullable().default(null),
+  })
+  .passthrough();
+
 export const WorkspaceChangesResponseSchema = z.object({
   workspacePath: z.string().min(1),
   status: z.string(),
@@ -1149,6 +1215,11 @@ export const apiPaths = {
   rateLimits: "/v1/rate-limits",
   models: "/v1/models",
   skills: "/v1/skills",
+  codexApps: "/v1/codex/apps",
+  codexPlugins: "/v1/codex/plugins",
+  codexPlugin: (pluginName: string) => `/v1/codex/plugins/${encodeURIComponent(pluginName)}`,
+  codexPluginInstall: "/v1/codex/plugins/install",
+  codexPluginUninstall: (pluginId: string) => `/v1/codex/plugins/${encodeURIComponent(pluginId)}`,
   workspaceFiles: "/v1/workspace/files",
   workspaceFileContent: "/v1/workspace/file",
   workspaceDirectories: "/v1/workspace-directories",

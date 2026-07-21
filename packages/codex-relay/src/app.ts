@@ -3,6 +3,11 @@ import {
   ChatMessageSchema,
   CheckoutWorkspaceBranchRequestSchema,
   CommitPushWorkspaceRequestSchema,
+  CodexAppsListResponseSchema,
+  CodexPluginDetailResponseSchema,
+  CodexPluginListResponseSchema,
+  CodexPluginMutationResponseSchema,
+  CodexPluginRequestSchema,
   CreateThreadRequestSchema,
   CreateThreadResponseSchema,
   DeleteThreadResponseSchema,
@@ -1902,6 +1907,210 @@ export function createApp(options: AppOptions = {}) {
         options.pairing,
         secureSessionsByTokenHash,
         apiError("skills_unavailable", errorMessage(error)),
+        502,
+      );
+    }
+  });
+
+  app.get(apiPaths.codexPlugins, async (c) => {
+    if (!appServer) {
+      return secureJson(
+        c,
+        options.pairing,
+        secureSessionsByTokenHash,
+        apiError("unsupported", "Codex plugins require the app-server."),
+        409,
+      );
+    }
+    try {
+      const selectedWorkspacePath = await validateThreadWorkspacePath(
+        workspacePath,
+        c.req.query("workspacePath"),
+      );
+      if (!selectedWorkspacePath.success) {
+        return secureJson(
+          c,
+          options.pairing,
+          secureSessionsByTokenHash,
+          apiError("invalid_workspace_path", selectedWorkspacePath.error),
+          400,
+        );
+      }
+      const installedOnly = c.req.query("installed") === "true";
+      const response = await appServer.listPlugins([selectedWorkspacePath.path], installedOnly);
+      return secureJson(
+        c,
+        options.pairing,
+        secureSessionsByTokenHash,
+        CodexPluginListResponseSchema.parse(response),
+      );
+    } catch (error) {
+      return secureJson(
+        c,
+        options.pairing,
+        secureSessionsByTokenHash,
+        apiError("plugins_unavailable", errorMessage(error)),
+        502,
+      );
+    }
+  });
+
+  app.get("/v1/codex/plugins/:pluginName", async (c) => {
+    if (!appServer) {
+      return secureJson(
+        c,
+        options.pairing,
+        secureSessionsByTokenHash,
+        apiError("unsupported", "Codex plugins require the app-server."),
+        409,
+      );
+    }
+    const parsed = CodexPluginRequestSchema.safeParse({
+      pluginName: c.req.param("pluginName"),
+      marketplacePath: c.req.query("marketplacePath") || undefined,
+      remoteMarketplaceName: c.req.query("remoteMarketplaceName") || undefined,
+    });
+    if (!parsed.success) {
+      return secureJson(
+        c,
+        options.pairing,
+        secureSessionsByTokenHash,
+        validationError(parsed.error),
+        400,
+      );
+    }
+    try {
+      return secureJson(
+        c,
+        options.pairing,
+        secureSessionsByTokenHash,
+        CodexPluginDetailResponseSchema.parse(await appServer.readPlugin(parsed.data)),
+      );
+    } catch (error) {
+      return secureJson(
+        c,
+        options.pairing,
+        secureSessionsByTokenHash,
+        apiError("plugin_unavailable", errorMessage(error)),
+        502,
+      );
+    }
+  });
+
+  app.post(apiPaths.codexPluginInstall, async (c) => {
+    if (!appServer) {
+      return secureJson(
+        c,
+        options.pairing,
+        secureSessionsByTokenHash,
+        apiError("unsupported", "Codex plugin installation requires the app-server."),
+        409,
+      );
+    }
+    const parsed = await parseRequestJson(
+      c,
+      options.pairing,
+      secureSessionsByTokenHash,
+      CodexPluginRequestSchema,
+    );
+    if (!parsed.success) {
+      return secureJson(
+        c,
+        options.pairing,
+        secureSessionsByTokenHash,
+        validationError(parsed.error),
+        400,
+      );
+    }
+    try {
+      await appServer.installPlugin(parsed.data);
+      return secureJson(
+        c,
+        options.pairing,
+        secureSessionsByTokenHash,
+        CodexPluginMutationResponseSchema.parse({
+          ok: true,
+          message: `Installed ${parsed.data.pluginName}.`,
+        }),
+      );
+    } catch (error) {
+      return secureJson(
+        c,
+        options.pairing,
+        secureSessionsByTokenHash,
+        apiError("plugin_install_failed", errorMessage(error)),
+        502,
+      );
+    }
+  });
+
+  app.delete("/v1/codex/plugins/:pluginId", async (c) => {
+    if (!appServer) {
+      return secureJson(
+        c,
+        options.pairing,
+        secureSessionsByTokenHash,
+        apiError("unsupported", "Codex plugin removal requires the app-server."),
+        409,
+      );
+    }
+    const pluginId = c.req.param("pluginId").trim();
+    if (!pluginId) {
+      return secureJson(
+        c,
+        options.pairing,
+        secureSessionsByTokenHash,
+        apiError("invalid_request", "Plugin id is required."),
+        400,
+      );
+    }
+    try {
+      await appServer.uninstallPlugin(pluginId);
+      return secureJson(
+        c,
+        options.pairing,
+        secureSessionsByTokenHash,
+        CodexPluginMutationResponseSchema.parse({ ok: true, message: `Uninstalled ${pluginId}.` }),
+      );
+    } catch (error) {
+      return secureJson(
+        c,
+        options.pairing,
+        secureSessionsByTokenHash,
+        apiError("plugin_uninstall_failed", errorMessage(error)),
+        502,
+      );
+    }
+  });
+
+  app.get(apiPaths.codexApps, async (c) => {
+    if (!appServer) {
+      return secureJson(
+        c,
+        options.pairing,
+        secureSessionsByTokenHash,
+        apiError("unsupported", "Codex apps require the app-server."),
+        409,
+      );
+    }
+    try {
+      const response = await appServer.listApps({
+        cursor: c.req.query("cursor") || null,
+        forceRefetch: c.req.query("forceRefetch") === "true",
+        limit: 100,
+      });
+      return secureJson(
+        c,
+        options.pairing,
+        secureSessionsByTokenHash,
+        CodexAppsListResponseSchema.parse(response),
+      );
+    } catch (error) {
+      return secureJson(
+        c,
+        options.pairing,
+        secureSessionsByTokenHash,
+        apiError("apps_unavailable", errorMessage(error)),
         502,
       );
     }
