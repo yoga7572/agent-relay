@@ -54,6 +54,11 @@ import { Text } from "@/components/ui/text";
 import { Fonts } from "@/constants/theme";
 import { useTheme } from "@/hooks/use-theme";
 import { listWorkspaceFiles } from "@/lib/codex-relay-api";
+import {
+  appendComposerContextTrigger,
+  featuredComposerSkills,
+  type ComposerContextTrigger,
+} from "@/lib/composer-context-actions";
 import { hapticMediumImpact, hapticSelection, hapticWarning } from "@/lib/haptics";
 import { formatRateLimitRemaining, visibleRateLimitRows } from "@/lib/rate-limits";
 import {
@@ -310,6 +315,7 @@ export const ChatComposer = memo(function ChatComposer({
   const value = useSelector(() => chatStore$.composerDraftByThreadId[composerKey].get() ?? "");
   const [isAddSheetOpen, setAddSheetOpen] = useState(false);
   const [isAttachLaunchPending, setAttachLaunchPending] = useState(false);
+  const [goalEditorRequestKey, setGoalEditorRequestKey] = useState(0);
   const [dismissedPlanConfirmationId, setDismissedPlanConfirmationId] = useState<
     string | undefined
   >();
@@ -375,6 +381,7 @@ export const ChatComposer = memo(function ChatComposer({
     }
     return filterSkills(skills, skillMentionQuery);
   }, [skillMentionQuery, skills]);
+  const addSheetSkills = useMemo(() => featuredComposerSkills(skills), [skills]);
   const inputStyle = useMemo(
     () => ({
       ...styles.input,
@@ -481,6 +488,74 @@ export const ChatComposer = memo(function ChatComposer({
     closeAddSheet();
     attachLaunchTimeoutRef.current = setTimeout(() => {
       Promise.resolve(onAttachImage()).finally(() => setAttachLaunchPending(false));
+    }, ATTACH_SHEET_DISMISS_DELAY_MS);
+  }
+
+  function insertContextTriggerFromSheet(trigger: ComposerContextTrigger) {
+    closeAddSheet();
+    attachLaunchTimeoutRef.current = setTimeout(() => {
+      const next = appendComposerContextTrigger(nativeDraftRef.current, trigger);
+      const markdown = markdownFromDraftWithMentions(
+        next.draft,
+        skillMentionRangesRef.current,
+        fileMentionRangesRef.current,
+      );
+      nativeDraftRef.current = next.draft;
+      nativeMarkdownRef.current = markdown;
+      setComposerDraft(markdown, composerThreadId);
+      setFileMentionQuery(trigger === FILE_MENTION_INDICATOR ? "" : undefined);
+      setSkillMentionQuery(trigger === SKILL_MENTION_INDICATOR ? "" : undefined);
+      ignoreNextProgrammaticMarkdownChange(markdown);
+      inputRef.current?.setValue(markdown);
+      requestAnimationFrame(() => {
+        inputRef.current?.focus();
+        setInputSelection({ end: next.cursor, start: next.cursor });
+        inputRef.current?.setSelection(next.cursor, next.cursor);
+      });
+    }, ATTACH_SHEET_DISMISS_DELAY_MS);
+  }
+
+  function openGoalEditorFromSheet() {
+    closeAddSheet();
+    attachLaunchTimeoutRef.current = setTimeout(() => {
+      setGoalEditorRequestKey((current) => current + 1);
+    }, ATTACH_SHEET_DISMISS_DELAY_MS);
+  }
+
+  function selectSkillFromSheet(skill: AgentSkill) {
+    closeAddSheet();
+    attachLaunchTimeoutRef.current = setTimeout(() => {
+      const trigger = appendComposerContextTrigger(nativeDraftRef.current, SKILL_MENTION_INDICATOR);
+      const mentionText = skillMentionDisplayText(skill);
+      const mentionStart = trigger.cursor - SKILL_MENTION_INDICATOR.length;
+      const nextDraft = `${trigger.draft.slice(0, mentionStart)}${mentionText} `;
+      const nextRanges = [
+        ...skillMentionRangesRef.current,
+        {
+          end: mentionStart + mentionText.length,
+          skill,
+          start: mentionStart,
+        },
+      ];
+      const markdown = markdownFromDraftWithMentions(
+        nextDraft,
+        nextRanges,
+        fileMentionRangesRef.current,
+      );
+      const cursor = nextDraft.length;
+      nativeDraftRef.current = nextDraft;
+      nativeMarkdownRef.current = markdown;
+      skillMentionRangesRef.current = nextRanges;
+      setComposerDraft(markdown, composerThreadId);
+      setComposerSkills(uniqueSkills(nextRanges.map((range) => range.skill)), composerThreadId);
+      setSkillMentionQuery(undefined);
+      ignoreNextProgrammaticMarkdownChange(markdown);
+      inputRef.current?.setValue(markdown);
+      requestAnimationFrame(() => {
+        inputRef.current?.focus();
+        setInputSelection({ end: cursor, start: cursor });
+        inputRef.current?.setSelection(cursor, cursor);
+      });
     }, ATTACH_SHEET_DISMISS_DELAY_MS);
   }
 
@@ -982,6 +1057,7 @@ export const ChatComposer = memo(function ChatComposer({
       ) : (
         <ComposerTopAccessoryPanel
           goal={goal}
+          goalEditorRequestKey={goalEditorRequestKey}
           queuedPrompts={queuedPrompts}
           textColor={theme.text}
           textSecondaryColor={theme.textSecondary}
@@ -1105,12 +1181,27 @@ export const ChatComposer = memo(function ChatComposer({
       </Animated.View>
       <AppBottomSheet title="Add context" onClose={closeAddSheet} visible={isAddSheetOpen}>
         <SheetActionRow
+          accessibilityLabel="Add files and folders from the workspace"
+          icon="folder"
+          title="Files and folders"
+          subtitle="Mention a path from this workspace"
+          onPress={() => insertContextTriggerFromSheet(FILE_MENTION_INDICATOR)}
+        />
+        <SheetActionRow
           accessibilityLabel="Add photos from library"
           icon="attach"
           title="Photos"
           subtitle={isAttachBusy ? "Opening photo library" : "Choose images from your library"}
           disabled={isAttachBusy}
           onPress={attachFromSheet}
+        />
+        <SheetActionRow
+          accessibilityLabel={goal ? "Edit goal" : "Set goal"}
+          icon="goal"
+          title="Goal"
+          subtitle={goal ? goal.objective : "Set an objective that persists across turns"}
+          subtitleNumberOfLines={2}
+          onPress={openGoalEditorFromSheet}
         />
         <SheetActionRow
           accessibilityLabel={isPlanMode ? "Turn off Plan mode" : "Turn on Plan mode"}
@@ -1120,6 +1211,28 @@ export const ChatComposer = memo(function ChatComposer({
           selected={isPlanMode}
           onPress={togglePlanMode}
         />
+        <View style={styles.sheetSection}>
+          <Text style={[styles.sheetSectionTitle, { color: theme.textSecondary }]}>Plugins</Text>
+          {addSheetSkills.map((skill) => (
+            <SheetActionRow
+              key={skill.id}
+              accessibilityLabel={`Add ${skill.displayName} skill`}
+              icon="model"
+              title={skill.displayName}
+              subtitle={skill.description ?? skill.sourceLabel}
+              onPress={() => selectSkillFromSheet(skill)}
+            />
+          ))}
+          {addSheetSkills.length === 0 || skills.length > addSheetSkills.length ? (
+            <SheetActionRow
+              accessibilityLabel="Browse all skills and plugins"
+              icon="model"
+              title={addSheetSkills.length === 0 ? "Skills and plugins" : "Browse all"}
+              subtitle="Search every available skill with $"
+              onPress={() => insertContextTriggerFromSheet(SKILL_MENTION_INDICATOR)}
+            />
+          ) : null}
+        </View>
         <View style={styles.sheetSection}>
           <Text style={[styles.sheetSectionTitle, { color: theme.textSecondary }]}>
             Usage limits
@@ -1404,6 +1517,7 @@ function fileSuggestionKeyExtractor(file: WorkspaceFileMention) {
 
 const ComposerTopAccessoryPanel = memo(function ComposerTopAccessoryPanel({
   goal,
+  goalEditorRequestKey,
   onHeightChange,
   onClearGoal,
   onSaveGoal,
@@ -1416,6 +1530,7 @@ const ComposerTopAccessoryPanel = memo(function ComposerTopAccessoryPanel({
   textSecondaryColor,
 }: {
   goal?: ThreadGoal | null;
+  goalEditorRequestKey?: number;
   onHeightChange?: (height: number) => void;
   onClearGoal?: () => void;
   onSaveGoal?: (objective: string) => void;
@@ -1429,6 +1544,7 @@ const ComposerTopAccessoryPanel = memo(function ComposerTopAccessoryPanel({
 }) {
   const [isEditingGoal, setEditingGoal] = useState(false);
   const [goalDraft, setGoalDraft] = useState(goal?.objective ?? "");
+  const handledGoalEditorRequestKeyRef = useRef(0);
   const trimmedGoalDraft = goalDraft.trim();
   const canSaveGoalDraft = Boolean(trimmedGoalDraft && trimmedGoalDraft !== goal?.objective);
   const canToggleGoalPause = goal ? isGoalPauseToggleVisible(goal.status) : false;
@@ -1440,10 +1556,13 @@ const ComposerTopAccessoryPanel = memo(function ComposerTopAccessoryPanel({
   }, [goal?.objective, isEditingGoal]);
 
   useEffect(() => {
-    if (!goal) {
-      setEditingGoal(false);
+    if (!goalEditorRequestKey || handledGoalEditorRequestKeyRef.current === goalEditorRequestKey) {
+      return;
     }
-  }, [goal]);
+    handledGoalEditorRequestKeyRef.current = goalEditorRequestKey;
+    setGoalDraft(goal?.objective ?? "");
+    setEditingGoal(true);
+  }, [goal?.objective, goalEditorRequestKey]);
 
   useEffect(() => {
     if (!goal && queuedPrompts.length === 0) {
@@ -1455,7 +1574,7 @@ const ComposerTopAccessoryPanel = memo(function ComposerTopAccessoryPanel({
     onHeightChange?.(event.nativeEvent.layout.height);
   }
 
-  if (!goal && queuedPrompts.length === 0) {
+  if (!goal && queuedPrompts.length === 0 && !isEditingGoal) {
     return null;
   }
 
@@ -1659,10 +1778,10 @@ const ComposerTopAccessoryPanel = memo(function ComposerTopAccessoryPanel({
       </Animated.View>
       <AppBottomSheet
         expandedSnapPercent={52}
-        title="Edit goal"
+        title={goal ? "Edit goal" : "Set goal"}
         onClose={closeGoalEditor}
         scrollable={false}
-        visible={Boolean(goal && isEditingGoal)}
+        visible={isEditingGoal}
       >
         <View style={styles.goalEditSheet}>
           <AppBottomSheetTextInput
