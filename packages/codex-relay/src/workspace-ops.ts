@@ -14,7 +14,7 @@ import {
 } from "es-git";
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { open, readdir, readFile, stat, writeFile } from "node:fs/promises";
+import { open, readdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, extname, isAbsolute, join, relative, resolve } from "node:path";
 import { promisify } from "node:util";
 import * as pty from "@lydell/node-pty";
@@ -197,6 +197,73 @@ export async function listGitBranches(workspacePath: string) {
       };
     })
     .filter((branch) => branch.name.length > 0);
+}
+
+export type GitWorktree = {
+  bare: boolean;
+  branch: string | null;
+  detached: boolean;
+  head: string | null;
+  locked: string | null;
+  path: string;
+  prunable: string | null;
+};
+
+export async function listGitWorktrees(workspacePath: string): Promise<GitWorktree[]> {
+  const output = await git(workspacePath, ["worktree", "list", "--porcelain"]);
+  return output
+    .split(/\n\s*\n/)
+    .map((block) => parseGitWorktreeBlock(block))
+    .filter((worktree): worktree is GitWorktree => Boolean(worktree));
+}
+
+export async function createGitWorktree(input: {
+  branch?: string;
+  newBranch?: string;
+  path: string;
+  startPoint?: string;
+  workspacePath: string;
+}) {
+  const targetPath = resolve(input.path);
+  const args = input.newBranch
+    ? ["worktree", "add", "-b", input.newBranch, targetPath, input.startPoint ?? "HEAD"]
+    : ["worktree", "add", targetPath, input.branch!];
+  await git(input.workspacePath, args);
+  const canonicalTargetPath = await realpath(targetPath);
+  let worktree: GitWorktree | undefined;
+  for (const candidate of await listGitWorktrees(input.workspacePath)) {
+    if ((await realpath(candidate.path)) === canonicalTargetPath) {
+      worktree = candidate;
+      break;
+    }
+  }
+  if (!worktree) {
+    throw new Error(`Git created ${targetPath}, but it was not returned by worktree list.`);
+  }
+  return worktree;
+}
+
+export function parseGitWorktreeBlock(block: string): GitWorktree | undefined {
+  const lines = block.split("\n").filter(Boolean);
+  const pathLine = lines.find((line) => line.startsWith("worktree "));
+  if (!pathLine) {
+    return undefined;
+  }
+  const value = (prefix: string) =>
+    lines
+      .find((line) => line.startsWith(prefix))
+      ?.slice(prefix.length)
+      .trim() || null;
+  const branch = value("branch ");
+  return {
+    bare: lines.includes("bare"),
+    branch: branch?.replace(/^refs\/heads\//, "") ?? null,
+    detached: lines.includes("detached"),
+    head: value("HEAD "),
+    locked: value("locked"),
+    path: pathLine.slice("worktree ".length),
+    prunable: value("prunable"),
+  };
 }
 
 export function createWorkspaceDiff(repo: Repository): Diff {

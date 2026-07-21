@@ -3,6 +3,8 @@ import {
   ChatMessageSchema,
   CheckoutWorkspaceBranchRequestSchema,
   CommitPushWorkspaceRequestSchema,
+  CreateWorkspaceWorktreeRequestSchema,
+  CreateWorkspaceWorktreeResponseSchema,
   CodexAppsListResponseSchema,
   CodexPluginDetailResponseSchema,
   CodexPluginListResponseSchema,
@@ -21,6 +23,7 @@ import {
   ListThreadsResponseSchema,
   ListWorkspaceFilesResponseSchema,
   ListWorkspaceDirectoriesResponseSchema,
+  ListWorkspaceWorktreesResponseSchema,
   PairRequestSchema,
   PairResponseSchema,
   PushNotificationSettingsResponseSchema,
@@ -193,12 +196,14 @@ import {
 import {
   closeWorkspaceTerminalSession,
   createWorkspaceTerminalSession,
+  createGitWorktree,
   currentGitBranch,
   defaultWorkspacePath,
   firstNumber,
   firstString,
   git,
   listWorkspaceFiles,
+  listGitWorktrees,
   localGitBranchExists,
   normalizeFileChanges,
   normalizeWorkspaceDirectoryPath,
@@ -1409,6 +1414,98 @@ export function createApp(options: AppOptions = {}) {
         secureSessionsByTokenHash,
         apiError("workspace_unavailable", errorMessage(error)),
         400,
+      );
+    }
+  });
+
+  app.get(apiPaths.workspaceWorktrees, async (c) => {
+    try {
+      const selectedWorkspacePath = await validateThreadWorkspacePath(
+        workspacePath,
+        c.req.query("workspacePath"),
+      );
+      if (!selectedWorkspacePath.success) {
+        return secureJson(
+          c,
+          options.pairing,
+          secureSessionsByTokenHash,
+          apiError("invalid_workspace_path", selectedWorkspacePath.error),
+          400,
+        );
+      }
+      return secureJson(
+        c,
+        options.pairing,
+        secureSessionsByTokenHash,
+        ListWorkspaceWorktreesResponseSchema.parse({
+          workspacePath: selectedWorkspacePath.path,
+          worktrees: await listGitWorktrees(selectedWorkspacePath.path),
+        }),
+      );
+    } catch (error) {
+      return secureJson(
+        c,
+        options.pairing,
+        secureSessionsByTokenHash,
+        apiError("worktrees_unavailable", errorMessage(error)),
+        502,
+      );
+    }
+  });
+
+  app.post(apiPaths.workspaceWorktrees, async (c) => {
+    const parsed = await parseRequestJson(
+      c,
+      options.pairing,
+      secureSessionsByTokenHash,
+      CreateWorkspaceWorktreeRequestSchema,
+    );
+    if (!parsed.success) {
+      return secureJson(
+        c,
+        options.pairing,
+        secureSessionsByTokenHash,
+        validationError(parsed.error),
+        400,
+      );
+    }
+    try {
+      const selectedWorkspacePath = await validateThreadWorkspacePath(
+        workspacePath,
+        parsed.data.workspacePath,
+      );
+      if (!selectedWorkspacePath.success) {
+        return secureJson(
+          c,
+          options.pairing,
+          secureSessionsByTokenHash,
+          apiError("invalid_workspace_path", selectedWorkspacePath.error),
+          400,
+        );
+      }
+      const worktree = await createGitWorktree({
+        branch: parsed.data.branch,
+        newBranch: parsed.data.newBranch,
+        path: parsed.data.path,
+        startPoint: parsed.data.startPoint,
+        workspacePath: selectedWorkspacePath.path,
+      });
+      return secureJson(
+        c,
+        options.pairing,
+        secureSessionsByTokenHash,
+        CreateWorkspaceWorktreeResponseSchema.parse({
+          message: `Created worktree at ${worktree.path}.`,
+          worktree,
+        }),
+      );
+    } catch (error) {
+      return secureJson(
+        c,
+        options.pairing,
+        secureSessionsByTokenHash,
+        apiError("worktree_create_failed", errorMessage(error)),
+        502,
       );
     }
   });

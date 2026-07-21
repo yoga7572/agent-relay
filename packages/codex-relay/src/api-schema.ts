@@ -515,6 +515,35 @@ export const WorkspaceGitActionResponseSchema = z.object({
   output: z.string().default(""),
 });
 
+export const WorkspaceWorktreeSchema = z.object({
+  path: z.string().min(1),
+  head: z.string().nullable(),
+  branch: z.string().nullable(),
+  bare: z.boolean().default(false),
+  detached: z.boolean().default(false),
+  locked: z.string().nullable().default(null),
+  prunable: z.string().nullable().default(null),
+});
+
+export const ListWorkspaceWorktreesResponseSchema = z.object({
+  workspacePath: z.string().min(1),
+  worktrees: z.array(WorkspaceWorktreeSchema),
+});
+
+export const CreateWorkspaceWorktreeRequestSchema = WorkspaceSelectionRequestSchema.extend({
+  path: z.string().trim().min(1),
+  branch: z.string().trim().min(1).optional(),
+  newBranch: z.string().trim().min(1).optional(),
+  startPoint: z.string().trim().min(1).optional(),
+}).refine((input) => Boolean(input.branch) !== Boolean(input.newBranch), {
+  message: "Provide exactly one of branch or newBranch.",
+});
+
+export const CreateWorkspaceWorktreeResponseSchema = z.object({
+  message: z.string().min(1),
+  worktree: WorkspaceWorktreeSchema,
+});
+
 export const WORKSPACE_PREVIEW_TAB_VALUES = ["git", "files", "markdown", "web", "ssh"] as const;
 
 export const WorkspacePreviewTabSchema = z.enum(WORKSPACE_PREVIEW_TAB_VALUES);
@@ -1232,6 +1261,7 @@ export const apiPaths = {
   workspaceChanges: "/v1/workspace/changes",
   workspaceCheckout: "/v1/workspace/checkout",
   workspaceCommitPush: "/v1/workspace/commit-push",
+  workspaceWorktrees: "/v1/workspace/worktrees",
   workspaceTerminalSessions: "/v1/workspace/terminal/sessions",
   workspaceTerminalSession: (sessionId: string) =>
     `/v1/workspace/terminal/sessions/${encodeURIComponent(sessionId)}`,
