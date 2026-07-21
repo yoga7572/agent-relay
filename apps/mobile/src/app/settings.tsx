@@ -1,6 +1,6 @@
 import { HotUpdater } from "@hot-updater/react-native";
 import { useSelector } from "@legendapp/state/react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { router } from "expo-router";
 import { Heart } from "lucide-react-native";
 import { useEffect, useRef, useState } from "react";
@@ -24,6 +24,7 @@ import {
   getProviderDoctor,
   getPushNotificationSettings,
   registerPushNotifications,
+  listArchivedThreads,
   refreshSession,
   setCodexRelayServerUrl,
   signOutCodexRelaySession,
@@ -47,11 +48,13 @@ import {
 import { formatRateLimitRemaining, visibleRateLimitRows } from "@/lib/rate-limits";
 import {
   clearServerState,
+  deleteThreadPermanentlyServerState,
   fetchRateLimitsState,
   fetchStatusState,
   serverStateKeys,
   serverStateQueryFns,
   setStatusState,
+  unarchiveThreadServerState,
 } from "@/lib/server-state";
 import { chatStore$, resetChatSessionState, setConnection, setServerUrl } from "@/state/chat-store";
 
@@ -84,6 +87,37 @@ export default function SettingsScreen() {
     queryFn: getProviderDoctor,
     enabled: connection === "connected",
     staleTime: 30_000,
+  });
+  const archivedThreadsQuery = useQuery({
+    queryKey: ["archived-threads"],
+    queryFn: listArchivedThreads,
+    enabled: connection === "connected",
+    staleTime: 30_000,
+  });
+  const restoreThreadMutation = useMutation({
+    mutationFn: (threadId: string) => unarchiveThreadServerState(queryClient, threadId),
+    onSuccess: async () => {
+      await archivedThreadsQuery.refetch();
+      await queryClient.invalidateQueries({ queryKey: serverStateKeys.threads() });
+    },
+    onError: (caught) => {
+      Alert.alert(
+        "Unable to restore thread",
+        caught instanceof Error ? caught.message : "The Codex app-server rejected this restore.",
+      );
+    },
+  });
+  const deleteThreadMutation = useMutation({
+    mutationFn: (threadId: string) => deleteThreadPermanentlyServerState(queryClient, threadId),
+    onSuccess: async () => {
+      await archivedThreadsQuery.refetch();
+    },
+    onError: (caught) => {
+      Alert.alert(
+        "Unable to delete thread",
+        caught instanceof Error ? caught.message : "The Codex app-server rejected this deletion.",
+      );
+    },
   });
   const machineName = statusQuery.data?.machineName;
   const computerName = hasPairedSession
@@ -652,6 +686,118 @@ export default function SettingsScreen() {
 
           {hasPairedSession ? (
             <Animated.View layout={settingsLayoutTransition} style={styles.section}>
+              <View style={styles.doctorSectionHeader}>
+                <ThemedText type="small" themeColor="textSecondary" style={styles.sectionLabel}>
+                  Archived Threads
+                </ThemedText>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Refresh archived threads"
+                  disabled={archivedThreadsQuery.isFetching}
+                  onPress={() => void archivedThreadsQuery.refetch()}
+                  style={({ pressed }) => pressed && styles.pressed}
+                >
+                  <ThemedText type="code" style={styles.doctorRefresh}>
+                    {archivedThreadsQuery.isFetching ? "CHECKING" : "REFRESH"}
+                  </ThemedText>
+                </Pressable>
+              </View>
+              <Animated.View layout={settingsLayoutTransition} style={styles.usageCard}>
+                {archivedThreadsQuery.data?.threads.length ? (
+                  archivedThreadsQuery.data.threads.map((thread, index, threads) => (
+                    <Animated.View
+                      key={thread.id}
+                      layout={settingsLayoutTransition}
+                      style={[
+                        styles.usageRow,
+                        index < threads.length - 1 && styles.usageRowDivider,
+                      ]}
+                    >
+                      <View style={styles.usageHeader}>
+                        <View style={styles.usageCopy}>
+                          <ThemedText type="smallBold" style={styles.usageTitle} numberOfLines={1}>
+                            {thread.title}
+                          </ThemedText>
+                          <ThemedText
+                            type="small"
+                            themeColor="textSecondary"
+                            style={styles.usageSubtitle}
+                            numberOfLines={1}
+                          >
+                            {thread.cwd ? compactServer(thread.cwd) : "Workspace unavailable"}
+                          </ThemedText>
+                        </View>
+                        <View style={styles.archivedThreadActions}>
+                          <Pressable
+                            accessibilityRole="button"
+                            accessibilityLabel={`Restore ${thread.title}`}
+                            disabled={
+                              restoreThreadMutation.isPending || deleteThreadMutation.isPending
+                            }
+                            onPress={() => restoreThreadMutation.mutate(thread.id)}
+                            style={({ pressed }) => pressed && styles.pressed}
+                          >
+                            <ThemedText type="code" style={styles.doctorRefresh}>
+                              RESTORE
+                            </ThemedText>
+                          </Pressable>
+                          <Pressable
+                            accessibilityRole="button"
+                            accessibilityLabel={`Permanently delete ${thread.title}`}
+                            disabled={
+                              restoreThreadMutation.isPending || deleteThreadMutation.isPending
+                            }
+                            onPress={() =>
+                              Alert.alert(
+                                "Delete thread permanently?",
+                                `"${thread.title}" and its local rollout history will be deleted.`,
+                                [
+                                  { style: "cancel", text: "Cancel" },
+                                  {
+                                    onPress: () => deleteThreadMutation.mutate(thread.id),
+                                    style: "destructive",
+                                    text: "Delete",
+                                  },
+                                ],
+                              )
+                            }
+                            style={({ pressed }) => pressed && styles.pressed}
+                          >
+                            <ThemedText
+                              type="code"
+                              style={[styles.doctorRefresh, styles.archivedDelete]}
+                            >
+                              DELETE
+                            </ThemedText>
+                          </Pressable>
+                        </View>
+                      </View>
+                    </Animated.View>
+                  ))
+                ) : (
+                  <Animated.View layout={settingsLayoutTransition} style={styles.usageRow}>
+                    <View style={styles.usageCopy}>
+                      <ThemedText type="smallBold" style={styles.usageTitle}>
+                        Archive history
+                      </ThemedText>
+                      <ThemedText
+                        type="small"
+                        themeColor="textSecondary"
+                        style={styles.usageSubtitle}
+                      >
+                        {archivedThreadsQuery.isError
+                          ? "Archived threads are unavailable from this relay"
+                          : "No archived Codex threads"}
+                      </ThemedText>
+                    </View>
+                  </Animated.View>
+                )}
+              </Animated.View>
+            </Animated.View>
+          ) : null}
+
+          {hasPairedSession ? (
+            <Animated.View layout={settingsLayoutTransition} style={styles.section}>
               <ThemedText type="small" themeColor="textSecondary" style={styles.sectionLabel}>
                 Notifications
               </ThemedText>
@@ -1184,6 +1330,14 @@ const styles = StyleSheet.create({
     color: Colors.dark.textSecondary,
     fontSize: 10,
     lineHeight: 14,
+  },
+  archivedThreadActions: {
+    alignItems: "flex-end",
+    gap: 5,
+    marginLeft: 12,
+  },
+  archivedDelete: {
+    color: "#FF9B8C",
   },
   doctorAction: {
     color: "#F2B84B",

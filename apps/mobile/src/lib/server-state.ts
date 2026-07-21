@@ -24,6 +24,7 @@ import {
   clearThreadGoal,
   commitPushWorkspace,
   createThread,
+  deleteThreadPermanently,
   forkThread,
   getThreadGoal,
   getCodexRelayServerUrl,
@@ -34,14 +35,17 @@ import {
   getVersion,
   getWorkspaceChanges,
   listModels,
+  listArchivedThreads,
   listQueuedThreadInputs,
   listThreads,
   listWorkspaceDirectories,
   removeQueuedThreadInput,
   renameThread,
+  reviewThread,
   steerQueuedThreadInput,
   submitThreadInput,
   updateThreadGoal,
+  unarchiveThread,
   updateRuntimePreferences,
 } from "@/lib/codex-relay-api";
 import {
@@ -162,6 +166,7 @@ export function fetchWorkspaceDirectoriesState(queryClient: QueryClient, path: s
 }
 
 export const serverStateQueryFns = {
+  archivedThreads: listArchivedThreads,
   contextWindow: getThreadContextWindow,
   models: listModels,
   queuedInputs: listQueuedThreadInputs,
@@ -201,6 +206,31 @@ export async function renameThreadServerState(
 ) {
   const response = await renameThread(threadId, { name });
   upsertThreadState(queryClient, response.thread);
+  return response;
+}
+
+export async function reviewThreadServerState(queryClient: QueryClient, threadId: string) {
+  const response = await reviewThread(threadId, {
+    delivery: "detached",
+    target: { type: "uncommittedChanges" },
+  });
+  setThreadDetailState(queryClient, response.thread, response.messages);
+  upsertThreadState(queryClient, response.thread);
+  return response;
+}
+
+export async function unarchiveThreadServerState(queryClient: QueryClient, threadId: string) {
+  const response = await unarchiveThread(threadId);
+  upsertThreadState(queryClient, response.thread);
+  return response;
+}
+
+export async function deleteThreadPermanentlyServerState(
+  queryClient: QueryClient,
+  threadId: string,
+) {
+  const response = await deleteThreadPermanently(threadId);
+  removeThreadDetailState(queryClient, response.deletedThreadId);
   return response;
 }
 

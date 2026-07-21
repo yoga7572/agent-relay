@@ -5,6 +5,7 @@ import {
   CheckoutWorkspaceBranchRequestSchema,
   CommitPushWorkspaceRequestSchema,
   CreateThreadResponseSchema,
+  DeleteThreadResponseSchema,
   ForkThreadRequestSchema,
   InterruptThreadRunResponseSchema,
   ImageAttachmentUploadResponseSchema,
@@ -20,6 +21,8 @@ import {
   QueuedThreadInputActionResponseSchema,
   RateLimitsResponseSchema,
   RenameThreadRequestSchema,
+  ReviewThreadRequestSchema,
+  ReviewThreadResponseSchema,
   ResolveApprovalResponseSchema,
   RuntimePreferencesResponseSchema,
   RunThreadResponseSchema,
@@ -48,6 +51,7 @@ import {
   type CommitPushWorkspaceRequest,
   type CreateThreadRequest,
   type CreateThreadResponse,
+  type DeleteThreadResponse,
   type ForkThreadRequest,
   type ImageAttachmentUploadResponse,
   type ListModelsResponse,
@@ -61,6 +65,8 @@ import {
   type QueuedThreadInputActionResponse,
   type RateLimitsResponse,
   type RenameThreadRequest,
+  type ReviewThreadRequest,
+  type ReviewThreadResponse,
   type ResolveApprovalRequest,
   type ResolveApprovalResponse,
   type RuntimePreferencesResponse,
@@ -621,6 +627,10 @@ export async function listThreads(): Promise<ListThreadsResponse> {
   return request(apiPaths.threads, undefined, ListThreadsResponseSchema.parse);
 }
 
+export async function listArchivedThreads(): Promise<ListThreadsResponse> {
+  return request(apiPaths.archivedThreads, undefined, ListThreadsResponseSchema.parse);
+}
+
 export async function archiveThread(threadId: string): Promise<ArchiveThreadResponse> {
   return request(
     apiPaths.threadArchive(threadId),
@@ -654,6 +664,36 @@ export async function renameThread(
       method: "PATCH",
     },
     ThreadMutationResponseSchema.parse,
+  );
+}
+
+export async function reviewThread(
+  threadId: string,
+  body: ReviewThreadRequest,
+): Promise<ReviewThreadResponse> {
+  return request(
+    apiPaths.threadReview(threadId),
+    {
+      body: encryptRequestPayload(ReviewThreadRequestSchema.parse(body)),
+      method: "POST",
+    },
+    ReviewThreadResponseSchema.parse,
+  );
+}
+
+export async function unarchiveThread(threadId: string): Promise<ThreadMutationResponse> {
+  return request(
+    apiPaths.threadUnarchive(threadId),
+    { method: "POST" },
+    ThreadMutationResponseSchema.parse,
+  );
+}
+
+export async function deleteThreadPermanently(threadId: string): Promise<DeleteThreadResponse> {
+  return request(
+    apiPaths.threadPermanent(threadId),
+    { method: "DELETE" },
+    DeleteThreadResponseSchema.parse,
   );
 }
 

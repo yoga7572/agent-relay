@@ -53,6 +53,7 @@ import {
   optimisticallyArchiveThreadState,
   restoreOptimisticArchiveThreadState,
   renameThreadServerState,
+  reviewThreadServerState,
   serverStateKeys,
   serverStateQueryFns,
   setThreadDetailState,
@@ -217,6 +218,12 @@ export function ThreadDrawerContent(props: ThreadDrawerContentProps) {
   const renameThreadMutation = useMutation({
     mutationFn: (input: { name: string; threadId: string }) =>
       renameThreadServerState(queryClient, input.threadId, input.name),
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: serverStateKeys.threads() });
+    },
+  });
+  const reviewThreadMutation = useMutation({
+    mutationFn: (threadId: string) => reviewThreadServerState(queryClient, threadId),
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: serverStateKeys.threads() });
     },
@@ -411,6 +418,26 @@ export function ThreadDrawerContent(props: ThreadDrawerContentProps) {
     confirmArchiveThread(thread);
   }, [confirmArchiveThread, threadActionThread]);
 
+  const reviewSelectedThread = useCallback(async () => {
+    if (!threadActionThread || reviewThreadMutation.isPending) {
+      return;
+    }
+    try {
+      const response = await reviewThreadMutation.mutateAsync(threadActionThread.id);
+      setThreadActionThread(undefined);
+      setActiveThread(response.reviewThreadId);
+      requestThreadStreamReconnect(response.reviewThreadId);
+      setConnection("connected");
+      hapticSuccess();
+      props.navigation.closeDrawer();
+    } catch (caught) {
+      Alert.alert(
+        "Unable to start review",
+        caught instanceof Error ? caught.message : "The Codex app-server rejected this review.",
+      );
+    }
+  }, [props.navigation, reviewThreadMutation, threadActionThread]);
+
   const renderDrawerRow = useCallback(
     ({ item }: LegendListRenderItemProps<DrawerRow>) => (
       <DrawerRowItem
@@ -507,7 +534,8 @@ export function ThreadDrawerContent(props: ThreadDrawerContentProps) {
         busy={
           archiveThreadMutation.isPending ||
           forkThreadMutation.isPending ||
-          renameThreadMutation.isPending
+          renameThreadMutation.isPending ||
+          reviewThreadMutation.isPending
         }
         nameDraft={threadNameDraft}
         onArchive={archiveSelectedThread}
@@ -515,6 +543,7 @@ export function ThreadDrawerContent(props: ThreadDrawerContentProps) {
         onFork={() => void forkSelectedThread()}
         onNameChange={setThreadNameDraft}
         onRename={() => void renameSelectedThread()}
+        onReview={() => void reviewSelectedThread()}
         thread={threadActionThread}
       />
       {props.showResizeHandle ? (
@@ -1015,6 +1044,7 @@ function ThreadActionsSheet({
   onFork,
   onNameChange,
   onRename,
+  onReview,
   thread,
 }: {
   busy: boolean;
@@ -1024,6 +1054,7 @@ function ThreadActionsSheet({
   onFork: () => void;
   onNameChange: (value: string) => void;
   onRename: () => void;
+  onReview: () => void;
   thread: ThreadSummary | undefined;
 }) {
   const theme = useTheme();
@@ -1077,6 +1108,14 @@ function ThreadActionsSheet({
         onPress={onFork}
         subtitle={lifecycleSubtitle ?? "Create a new thread with this conversation context."}
         title="Fork thread"
+      />
+      <SheetActionRow
+        accessibilityLabel="Review uncommitted changes"
+        disabled={busy || !supportsCodexLifecycle}
+        icon="fileDiff"
+        onPress={onReview}
+        subtitle={lifecycleSubtitle ?? "Start a detached Codex review of local changes."}
+        title="Review changes"
       />
       <SheetActionRow
         accessibilityLabel="Archive thread"
