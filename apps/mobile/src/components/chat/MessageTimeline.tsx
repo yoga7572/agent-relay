@@ -6,7 +6,7 @@ import {
   type MaintainVisibleContentPositionConfig,
 } from "@legendapp/list/react-native";
 import { KeyboardAwareLegendList } from "@legendapp/list/keyboard";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ActivityIndicator, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import Animated, {
@@ -21,6 +21,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { ThemedText } from "@/components/themed-text";
 import { Colors, Spacing } from "@/constants/theme";
+import { runningTurnStartedAt } from "@/lib/running-turn";
 
 import { MessageBubble } from "./MessageBubble";
 import { messageItemType, messageKeyExtractor } from "./timeline-message-items";
@@ -71,6 +72,7 @@ export function MessageTimeline({
   const listRef = useRef<LegendListRef | null>(null);
   const { bottom } = useSafeAreaInsets();
   const rows = messages;
+  const runningStartedAt = useMemo(() => runningTurnStartedAt(messages), [messages]);
   const timelineKey = threadId ?? "no-thread";
   const [settledTimelineKey, setSettledTimelineKey] = useState<string | undefined>(undefined);
   const extraContentPadding = useSharedValue(0);
@@ -180,7 +182,11 @@ export function MessageTimeline({
               showsVerticalScrollIndicator={false}
               style={styles.list}
               ListFooterComponent={
-                isRunning ? <RunningFooter /> : <View style={styles.listEndPad} />
+                isRunning ? (
+                  <RunningFooter startedAt={runningStartedAt} />
+                ) : (
+                  <View style={styles.listEndPad} />
+                )
               }
             />
           </Animated.View>

@@ -217,9 +217,11 @@ import {
   type WorkspaceTerminalSession,
 } from "./workspace-ops.js";
 import {
+  isRolloutLiveMessage,
   rememberRolloutThreadMessages,
   rolloutThreadMetadata,
   readRolloutThreadMessages,
+  withRolloutActiveTurn,
 } from "./rollout-history.js";
 import {
   agentMessageParts,
@@ -2958,14 +2960,17 @@ export function createApp(options: AppOptions = {}) {
     }
     const knownThread = threads.get(threadId);
     const wasKnownRunning =
-      knownThread?.state === "running" || activeAppServerTurnIdsByThreadId.has(threadId);
+      (knownThread?.state === "running" && knownThread.activeTurnOrigin !== "external") ||
+      activeAppServerTurnIdsByThreadId.has(threadId);
     if (appServer) {
       try {
         const thread = await appServer.readThread(threadId, {
           includeTurns: false,
         });
         const mappedThread = rememberAppServerThread(threads, thread);
-        const cachedMessages = messagesByThreadId.get(threadId) ?? [];
+        const cachedMessages = (messagesByThreadId.get(threadId) ?? []).filter(
+          (message) => !isRolloutLiveMessage(message),
+        );
         let loadedMessages = false;
         let messages = cachedMessages;
         let responseThread = preserveKnownRunningThreadState(mappedThread, wasKnownRunning);
@@ -2980,6 +2985,11 @@ export function createApp(options: AppOptions = {}) {
             rolloutHistory.messageCountLowerBound,
           );
           responseThread = preserveKnownRunningThreadState(responseThread, wasKnownRunning);
+          responseThread = withRolloutActiveTurn(
+            responseThread,
+            rolloutHistory.activeTurnStartedAt,
+          );
+          threads.set(threadId, responseThread);
           messagesByThreadId.set(threadId, messages);
           loadedMessages = true;
         } else if (cachedMessages.length > 0) {
@@ -3027,7 +3037,9 @@ export function createApp(options: AppOptions = {}) {
       }
     }
 
-    const cachedMessages = messagesByThreadId.get(threadId) ?? [];
+    const cachedMessages = (messagesByThreadId.get(threadId) ?? []).filter(
+      (message) => !isRolloutLiveMessage(message),
+    );
     const rolloutHistory = readRolloutThreadMessages(threadId, workspacePath);
     const baseThread =
       threads.get(threadId) ??
@@ -3043,12 +3055,14 @@ export function createApp(options: AppOptions = {}) {
         rolloutHistory.messages.length > 0
           ? mergeThreadMessagePages(rolloutHistory.messages, cachedMessages)
           : dedupeThreadMessages(cachedMessages);
-      const responseThread = rememberRolloutThreadMessages(
+      let responseThread = rememberRolloutThreadMessages(
         threads,
         baseThread,
         messages,
         rolloutHistory.messageCountLowerBound,
       );
+      responseThread = withRolloutActiveTurn(responseThread, rolloutHistory.activeTurnStartedAt);
+      threads.set(threadId, responseThread);
       messagesByThreadId.set(threadId, messages);
       const response = threadDetailResponse({
         thread: responseThread,

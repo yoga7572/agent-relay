@@ -21,6 +21,18 @@ import { defaultWorkspacePath, firstNumber, firstString, stringArray } from "./w
 
 type ThreadMetadata = ThreadSummary;
 
+export function withRolloutActiveTurn(thread: ThreadSummary, startedAt: string | undefined) {
+  if (!startedAt || thread.state === "running") {
+    return thread;
+  }
+  return ThreadSummarySchema.parse({
+    ...thread,
+    activeTurnOrigin: "external",
+    lastActivityAt: startedAt,
+    state: "running",
+  });
+}
+
 export function rememberRolloutThreadMessages(
   threads: Map<string, ThreadMetadata>,
   thread: ThreadMetadata,
@@ -95,13 +107,20 @@ export function readSessionIndexThreadTitle(threadId: string) {
 export function readRolloutThreadMessages(threadId: string, workspacePath = defaultWorkspacePath) {
   const rolloutPath = findRolloutFileForThread(threadId);
   if (!rolloutPath) {
-    return { messageCountLowerBound: 0, messages: [], rolloutPath };
+    return {
+      activeTurnStartedAt: undefined,
+      messageCountLowerBound: 0,
+      messages: [],
+      rolloutPath,
+    };
   }
 
   const collected: ChatMessage[] = [];
   const applyPatchInputs = new Map<string, string>();
   const handledApplyPatchCallIds = new Set<string>();
   const pendingApplyPatchChanges: RolloutPatchChange[] = [];
+  let currentTurnRecords: RolloutRecord[] = [];
+  const currentTurnActivityCallIds = new Set<string>();
   const lines = readFileSync(rolloutPath, "utf8").split("\n");
   for (let index = 0; index < lines.length; index += 1) {
     const line = lines[index]!;
@@ -118,6 +137,19 @@ export function readRolloutThreadMessages(threadId: string, workspacePath = defa
         timestamp?: unknown;
         type?: unknown;
       };
+      if (isRolloutUserMessage(record)) {
+        currentTurnRecords = [record];
+        currentTurnActivityCallIds.clear();
+      } else if (currentTurnRecords.length > 0) {
+        const activityRecord = compactRolloutLiveActivityRecord(
+          record,
+          currentTurnActivityCallIds,
+          workspacePath,
+        );
+        if (activityRecord) {
+          currentTurnRecords.push(activityRecord);
+        }
+      }
       rememberRolloutApplyPatchInput(record, applyPatchInputs);
       collectRolloutApplyPatchOutput(
         record,
@@ -136,7 +168,13 @@ export function readRolloutThreadMessages(threadId: string, workspacePath = defa
           ),
         );
         pendingApplyPatchChanges.length = 0;
+        currentTurnRecords = [];
+        currentTurnActivityCallIds.clear();
         continue;
+      }
+      if (isRolloutTaskComplete(record)) {
+        currentTurnRecords = [];
+        currentTurnActivityCallIds.clear();
       }
       const message = rolloutRecordMessage(
         threadId,
@@ -161,7 +199,10 @@ export function readRolloutThreadMessages(threadId: string, workspacePath = defa
       // Ignore corrupt/incomplete JSONL lines; the active writer can append while we read.
     }
   }
+  const liveActivity = rolloutLiveActivityFromRecords(threadId, currentTurnRecords, workspacePath);
+  collected.push(...liveActivity.messages);
   return {
+    activeTurnStartedAt: liveActivity.startedAt,
     messageCountLowerBound: collected.length,
     messages: collected,
     rolloutPath,
@@ -195,6 +236,211 @@ export function isRolloutTaskComplete(record: {
   type?: unknown;
 }) {
   return record.type === "event_msg" && record.payload?.type === "task_complete";
+}
+
+type RolloutRecord = {
+  payload?: Record<string, unknown>;
+  timestamp?: unknown;
+  type?: unknown;
+};
+
+type RolloutLiveCommand = {
+  callId: string;
+  command: string;
+  createdAt: string;
+};
+
+export function rolloutLiveActivityFromRecords(
+  threadId: string,
+  records: RolloutRecord[],
+  workspacePath = defaultWorkspacePath,
+) {
+  const startedAt = records.find(isRolloutUserMessage)?.timestamp;
+  if (typeof startedAt !== "string" || records.some(isRolloutTaskComplete)) {
+    return { messages: [] as ChatMessage[], startedAt: undefined };
+  }
+
+  const commands = new Map<string, RolloutLiveCommand>();
+  const commandCallIdByCellId = new Map<string, string>();
+  const waitCellIdByCallId = new Map<string, string>();
+
+  for (const record of records) {
+    const payload = record.payload;
+    if (!payload || record.type !== "response_item") {
+      continue;
+    }
+    const payloadType = firstString(payload, ["type"]);
+    const callId = firstString(payload, ["call_id"]);
+    if (!callId) {
+      continue;
+    }
+
+    if (payloadType === "custom_tool_call") {
+      const command = rolloutExecCommand(payload, workspacePath);
+      if (command) {
+        commands.set(callId, {
+          callId,
+          command,
+          createdAt: typeof record.timestamp === "string" ? record.timestamp : startedAt,
+        });
+      }
+      continue;
+    }
+
+    if (payloadType === "function_call") {
+      const cellId = rolloutWaitCellId(payload);
+      if (cellId) {
+        waitCellIdByCallId.set(callId, cellId);
+      }
+      continue;
+    }
+
+    if (payloadType !== "custom_tool_call_output" && payloadType !== "function_call_output") {
+      continue;
+    }
+    const output = rolloutToolOutputText(payload.output);
+    const command = commands.get(callId);
+    if (command) {
+      const cellId = runningCellId(output);
+      if (cellId) {
+        commandCallIdByCellId.set(cellId, callId);
+      } else {
+        commands.delete(callId);
+      }
+      continue;
+    }
+    const waitedCellId = waitCellIdByCallId.get(callId);
+    if (!waitedCellId) {
+      continue;
+    }
+    if (/\b(?:script|process) completed\b/i.test(output)) {
+      const commandCallId = commandCallIdByCellId.get(waitedCellId);
+      if (commandCallId) {
+        commands.delete(commandCallId);
+      }
+      commandCallIdByCellId.delete(waitedCellId);
+    }
+  }
+
+  return {
+    startedAt,
+    messages: [...commands.values()].map((command) =>
+      ChatMessageSchema.parse({
+        id: `rollout:live-command:${command.callId}`,
+        threadId,
+        role: "tool",
+        kind: "commandExecution",
+        content: command.command,
+        createdAt: command.createdAt,
+        state: "streaming",
+        details: {
+          command: command.command,
+          rolloutLive: true,
+          status: "inProgress",
+        },
+      }),
+    ),
+  };
+}
+
+export function isRolloutLiveMessage(message: ChatMessage) {
+  return message.details?.rolloutLive === true;
+}
+
+function isRolloutUserMessage(record: RolloutRecord) {
+  return record.type === "event_msg" && record.payload?.type === "user_message";
+}
+
+function compactRolloutLiveActivityRecord(
+  record: RolloutRecord,
+  trackedCallIds: Set<string>,
+  workspacePath: string,
+) {
+  const payload = record.payload;
+  if (!payload || record.type !== "response_item") {
+    return undefined;
+  }
+  const payloadType = firstString(payload, ["type"]);
+  const callId = firstString(payload, ["call_id"]);
+  if (!callId) {
+    return undefined;
+  }
+  if (
+    (payloadType === "custom_tool_call" && rolloutExecCommand(payload, workspacePath)) ||
+    (payloadType === "function_call" && rolloutWaitCellId(payload))
+  ) {
+    trackedCallIds.add(callId);
+    return record;
+  }
+  if (
+    trackedCallIds.has(callId) &&
+    (payloadType === "custom_tool_call_output" || payloadType === "function_call_output")
+  ) {
+    return {
+      ...record,
+      payload: {
+        ...payload,
+        output: rolloutToolOutputText(payload.output).slice(0, 256),
+      },
+    };
+  }
+  return undefined;
+}
+
+function rolloutExecCommand(payload: Record<string, unknown>, workspacePath: string) {
+  if (firstString(payload, ["name"]) !== "exec") {
+    return undefined;
+  }
+  const input = firstString(payload, ["input", "arguments"]);
+  if (!input || !input.includes("tools.exec_command")) {
+    return undefined;
+  }
+  const literal = input.match(/\bcmd\s*:\s*("(?:\\.|[^"\\])*")/)?.[1];
+  if (!literal) {
+    return "Running command";
+  }
+  try {
+    const command = JSON.parse(literal) as string;
+    return preview(command.replaceAll(workspacePath, "."));
+  } catch {
+    return "Running command";
+  }
+}
+
+function rolloutWaitCellId(payload: Record<string, unknown>) {
+  if (firstString(payload, ["name"]) !== "wait") {
+    return undefined;
+  }
+  const argumentsText = firstString(payload, ["arguments", "input"]);
+  if (!argumentsText) {
+    return undefined;
+  }
+  try {
+    const value = JSON.parse(argumentsText) as { cell_id?: unknown };
+    return typeof value.cell_id === "string" ? value.cell_id : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function rolloutToolOutputText(value: unknown): string {
+  if (typeof value === "string") {
+    return value;
+  }
+  if (Array.isArray(value)) {
+    return value.map(rolloutToolOutputText).filter(Boolean).join("\n");
+  }
+  if (value && typeof value === "object") {
+    const record = value as Record<string, unknown>;
+    return rolloutToolOutputText(record.text ?? record.output);
+  }
+  return "";
+}
+
+function runningCellId(output: string) {
+  return output.match(
+    /^\s*(?:script running with cell|process running with session) ID\s+([^\s]+)/i,
+  )?.[1];
 }
 
 export type RolloutPatchChange = {

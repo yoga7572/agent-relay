@@ -14,6 +14,7 @@ import { Fonts, Spacing } from "@/constants/theme";
 import { useTheme } from "@/hooks/use-theme";
 import { getThreadMessageDetail, resolveApproval } from "@/lib/codex-relay-api";
 import { hapticSelection, hapticSuccess, hapticWarning } from "@/lib/haptics";
+import { isRunningCommandMessage } from "@/lib/running-turn";
 import { markMessageApprovalResolvedState } from "@/lib/server-state";
 
 const INLINE_PATCH_LINE_LIMIT = 48;
@@ -190,6 +191,7 @@ export function ProtocolActivityCard({ message }: { message: ChatMessage }) {
             pressed && styles.rowPressed,
           ]}
         >
+          {model.running ? <ActivityIndicator color={model.color} size={10} /> : null}
           <ThemedText
             type="code"
             numberOfLines={1}
@@ -444,6 +446,7 @@ type ActivityModel = {
   color: string;
   detail?: string;
   label: string;
+  running?: boolean;
 };
 
 type DetailSection = {
@@ -572,10 +575,12 @@ function activityModel(message: ChatMessage): ActivityModel {
       const command = stringDetail(message, "command") ?? message.content;
       const display = humanizeCommand(command);
       const status = stringDetail(message, "status") ?? exitStatus(message);
+      const running = isRunningCommandMessage(message);
       return {
         color: "#B7A36A",
-        label: display.label,
-        detail: [display.detail, status].filter(Boolean).join(", "),
+        label: running ? "Running" : display.label,
+        detail: [display.detail, running ? undefined : status].filter(Boolean).join(", "),
+        running,
       };
     }
     case "fileChange":

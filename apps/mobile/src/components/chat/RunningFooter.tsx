@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { View } from "react-native";
 import Animated, {
   Easing,
@@ -14,19 +14,33 @@ import { StyleSheet } from "react-native-unistyles";
 
 import { ThemedText } from "@/components/themed-text";
 import { Spacing } from "@/constants/theme";
+import { formatRunningElapsed } from "@/lib/running-turn";
 
 const RUNNING_PULSE_HALF_DURATION_MS = 760;
 const RUNNING_DOT_STAGGER_MS = RUNNING_PULSE_HALF_DURATION_MS / 3;
 
-export function RunningFooter() {
+export function RunningFooter({ startedAt }: { startedAt?: string }) {
+  const [now, setNow] = useState(() => Date.now());
+
+  useEffect(() => {
+    setNow(Date.now());
+    const interval = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(interval);
+  }, [startedAt]);
+
   return (
-    <Animated.View entering={FadeIn.duration(180)} style={styles.runningFooter}>
+    <Animated.View
+      accessibilityLabel={formatRunningElapsed(startedAt, now)}
+      accessibilityRole="progressbar"
+      entering={FadeIn.duration(180)}
+      style={styles.runningFooter}
+    >
       <View style={styles.dots}>
         <RunningDot delayMs={0} />
         <RunningDot delayMs={RUNNING_DOT_STAGGER_MS} />
         <RunningDot delayMs={RUNNING_DOT_STAGGER_MS * 2} />
       </View>
-      <RunningLabel />
+      <RunningLabel label={formatRunningElapsed(startedAt, now)} />
     </Animated.View>
   );
 }
@@ -76,7 +90,7 @@ function RunningDot({ delayMs }: { delayMs: number }) {
   return <Animated.View style={[styles.dot, animatedStyle]} />;
 }
 
-function RunningLabel() {
+function RunningLabel({ label }: { label: string }) {
   const progress = useSharedValue(0);
   const animatedStyle = useAnimatedStyle(() => ({
     opacity: 0.58 + progress.value * 0.32,
@@ -102,7 +116,7 @@ function RunningLabel() {
   return (
     <Animated.View style={animatedStyle}>
       <ThemedText type="code" themeColor="textSecondary">
-        Working…
+        {label}
       </ThemedText>
     </Animated.View>
   );
@@ -123,8 +137,9 @@ const styles = StyleSheet.create({
     alignItems: "center",
     flexDirection: "row",
     gap: Spacing.two,
-    justifyContent: "center",
+    justifyContent: "flex-start",
     paddingBottom: Spacing.four,
+    paddingHorizontal: Spacing.two,
     paddingTop: Spacing.two,
   },
 });
