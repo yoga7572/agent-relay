@@ -10,6 +10,7 @@ import WebSocket from "ws";
 import {
   resolveCodexAppServerMode,
   resolveCodexAppServerSpawn,
+  resolveCodexManagedAppServerStart,
   resolveCodexSharedAppServerRemoteAddress,
   resolveCodexSharedAppServerSpawn,
 } from "./codex-binary.js";
@@ -32,7 +33,7 @@ type PendingRequest = {
   resolve(value: unknown): void;
 };
 
-type SharedAppServerOwnership = "attached" | "relay-owned";
+type SharedAppServerOwnership = "attached" | "managed" | "relay-owned";
 
 // Protocol anchor: the AppServer* types below are hand-written against the
 // experimental app-server API. Their method names are machine-checked against
@@ -41,6 +42,7 @@ type SharedAppServerOwnership = "attached" | "relay-owned";
 // installed codex CLI).
 
 export type CodexAppServerClientOptions = {
+  startManagedServer?: () => Promise<void>;
   startSharedServer?: () => Promise<ChildProcessWithoutNullStreams>;
 };
 
@@ -270,11 +272,14 @@ export class CodexAppServerClient {
   private reconnecting: Promise<void> | undefined;
   private requestHandlers = new Set<(request: AppServerRequest) => void>();
   private readline: Interface | undefined;
+  private sharedOwnership: SharedAppServerOwnership = "attached";
   private sharedServer: ChildProcessWithoutNullStreams | undefined;
   private socket: WebSocket | undefined;
+  private startManagedServer: () => Promise<void>;
   private startSharedServer: () => Promise<ChildProcessWithoutNullStreams>;
 
   constructor(options: CodexAppServerClientOptions = {}) {
+    this.startManagedServer = options.startManagedServer ?? startManagedCodexAppServer;
     this.startSharedServer = options.startSharedServer ?? startSharedCodexAppServer;
   }
 
@@ -425,8 +430,8 @@ export class CodexAppServerClient {
   private async start() {
     const mode = resolveCodexAppServerMode();
     try {
-      if (mode === "socket") {
-        await this.startOrAttachSharedCodexAppServer();
+      if (mode === "socket" || mode === "daemon") {
+        await this.startOrAttachSharedCodexAppServer(mode);
       } else {
         this.startStdioCodexAppServer();
       }
@@ -481,11 +486,12 @@ export class CodexAppServerClient {
     this.child = undefined;
   }
 
-  private async startOrAttachSharedCodexAppServer() {
+  private async startOrAttachSharedCodexAppServer(mode: "daemon" | "socket") {
+    this.sharedOwnership = mode === "daemon" ? "managed" : "attached";
     try {
       await this.connectSharedCodexAppServer();
       relayDebugLog("app_server.shared_socket.attached", {
-        ownership: "attached",
+        ownership: this.sharedAppServerOwnership(),
         socketPath: sharedCodexAppServerSocketPath(),
       });
       return;
@@ -501,8 +507,19 @@ export class CodexAppServerClient {
       await removeStaleSharedSocket();
     }
 
+    if (mode === "daemon") {
+      await this.startManagedServer();
+      relayDebugLog("app_server.managed_daemon.started", {
+        ownership: "managed",
+        socketPath: sharedCodexAppServerSocketPath(),
+      });
+      await this.connectSharedCodexAppServer();
+      return;
+    }
+
     const sharedServer = await this.startSharedServer();
     this.sharedServer = sharedServer;
+    this.sharedOwnership = "relay-owned";
     this.observeSharedCodexAppServer(sharedServer);
     relayDebugLog("app_server.shared_process.started", {
       ownership: "relay-owned",
@@ -611,7 +628,7 @@ export class CodexAppServerClient {
   }
 
   private sharedAppServerOwnership(): SharedAppServerOwnership {
-    return this.sharedServer ? "relay-owned" : "attached";
+    return this.sharedServer ? "relay-owned" : this.sharedOwnership;
   }
 
   private scheduleSharedSocketReconnect() {
@@ -772,6 +789,43 @@ export class CodexAppServerClient {
     }
     this.pending.clear();
   }
+}
+
+async function startManagedCodexAppServer() {
+  const spawnConfig = resolveCodexManagedAppServerStart();
+  const child = spawn(spawnConfig.command, spawnConfig.args, {
+    env: process.env,
+    shell: spawnConfig.shell,
+    windowsHide: spawnConfig.windowsHide,
+  });
+  let stderr = "";
+  child.stdout.resume();
+  child.stderr.on("data", (chunk) => {
+    if (stderr.length < 8_192) {
+      stderr += String(chunk).slice(0, 8_192 - stderr.length);
+    }
+  });
+  const exitReason = await new Promise<NodeJS.Signals | number>((resolve, reject) => {
+    child.once("error", reject);
+    child.once("exit", (code, signal) => resolve(signal ?? code ?? 1));
+  });
+  if (exitReason !== 0) {
+    const detail = stderr.trim();
+    throw new Error(
+      `Failed to start the managed Codex app-server (exit ${exitReason})${detail ? `: ${detail}` : "."}`,
+    );
+  }
+
+  const remoteAddress = resolveCodexSharedAppServerRemoteAddress();
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    try {
+      await waitForSharedCodexAppServer(remoteAddress);
+      return;
+    } catch {
+      await setTimeout(25);
+    }
+  }
+  throw new Error(`Timed out waiting for the managed Codex app-server at ${remoteAddress}.`);
 }
 
 async function startSharedCodexAppServer() {

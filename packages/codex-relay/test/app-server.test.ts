@@ -114,6 +114,63 @@ describe("CodexAppServerClient shared socket mode", () => {
       await rm(codexHome, { force: true, recursive: true });
     }
   });
+
+  it("starts and attaches to the managed Codex Desktop daemon", async () => {
+    const codexHome = await mkdtemp(join(tmpdir(), "codex-relay-app-server-"));
+    const socketPath = join(codexHome, "app-server-control", "app-server-control.sock");
+    vi.stubEnv("CODEX_HOME", codexHome);
+    vi.stubEnv("CODEX_RELAY_APP_SERVER_MODE", "daemon");
+
+    let server: SharedSocketServer | undefined;
+    const startManagedServer = vi.fn<() => Promise<void>>(async () => {
+      server = await startSharedSocketServer(socketPath);
+    });
+    const startSharedServer = vi.fn<() => Promise<never>>(async () => {
+      throw new Error("Managed mode must not spawn a relay-owned app-server.");
+    });
+    const client = new CodexAppServerClient({ startManagedServer, startSharedServer });
+
+    try {
+      await client.initialize();
+      expect(startManagedServer).toHaveBeenCalledTimes(1);
+      expect(startSharedServer).not.toHaveBeenCalled();
+      expect(relayDebugLog).toHaveBeenCalledWith("app_server.managed_daemon.started", {
+        ownership: "managed",
+        socketPath,
+      });
+      expect(relayDebugLog).toHaveBeenCalledWith("app_server.shared_socket.connected", {
+        ownership: "managed",
+        socketPath,
+      });
+    } finally {
+      client.close();
+      await server?.close();
+      await rm(codexHome, { force: true, recursive: true });
+    }
+  });
+
+  it("attaches to an existing managed daemon without starting it", async () => {
+    const codexHome = await mkdtemp(join(tmpdir(), "codex-relay-app-server-"));
+    const socketPath = join(codexHome, "app-server-control", "app-server-control.sock");
+    const server = await startSharedSocketServer(socketPath);
+    vi.stubEnv("CODEX_HOME", codexHome);
+    vi.stubEnv("CODEX_RELAY_APP_SERVER_MODE", "daemon");
+    const startManagedServer = vi.fn<() => Promise<void>>();
+    const client = new CodexAppServerClient({ startManagedServer });
+
+    try {
+      await client.initialize();
+      expect(startManagedServer).not.toHaveBeenCalled();
+      expect(relayDebugLog).toHaveBeenCalledWith("app_server.shared_socket.attached", {
+        ownership: "managed",
+        socketPath,
+      });
+    } finally {
+      client.close();
+      await server.close();
+      await rm(codexHome, { force: true, recursive: true });
+    }
+  });
 });
 
 async function startSharedSocketServer(socketPath: string): Promise<SharedSocketServer> {

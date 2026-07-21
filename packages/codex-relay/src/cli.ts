@@ -2,7 +2,7 @@
 
 import { Command } from "@commander-js/extra-typings";
 import qrcode from "qrcode-terminal";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { closeSync, openSync } from "node:fs";
 import { access, mkdir, readFile, rm, unlink } from "node:fs/promises";
 import { dirname } from "node:path";
@@ -44,6 +44,10 @@ const program = new Command()
     "use a shared Codex app-server socket so terminal and mobile can share live sessions",
   )
   .option(
+    "--codex-desktop",
+    "use the managed Codex app-server daemon shared by Agent Relay, Codex Desktop, and CLI",
+  )
+  .option(
     "--dangerously-auto-approve",
     "automatically approve mobile pairing requests without a local approval command",
   )
@@ -54,6 +58,7 @@ const program = new Command()
 Examples:
   ${npxCommand}              Start the relay and print a pairing QR
   ${npxCommand} --shared-app-server Share live sessions with a connected terminal
+  ${npxCommand} --codex-desktop Share live sessions with Codex Desktop and CLI
   ${npxCommand} --bg         Start the relay in the background
   ${npxCommand} qr           Print the current pairing QR
   ${npxCommand} clear        Sign out every paired mobile app
@@ -66,7 +71,10 @@ Examples:
     if (options.dangerouslyAutoApprove) {
       process.env.CODEX_RELAY_DANGEROUSLY_AUTO_APPROVE = "1";
     }
-    if (options.sharedAppServer) {
+    if (options.codexDesktop) {
+      enableCodexDesktopIntegration();
+      process.env.CODEX_RELAY_APP_SERVER_MODE = "daemon";
+    } else if (options.sharedAppServer) {
       process.env.CODEX_RELAY_APP_SERVER_MODE = "socket";
     }
 
@@ -104,6 +112,15 @@ program
   });
 
 await program.parseAsync();
+
+function enableCodexDesktopIntegration() {
+  if (process.platform !== "darwin") {
+    return;
+  }
+  execFileSync("launchctl", ["setenv", "CODEX_APP_SERVER_USE_LOCAL_DAEMON", "1"], {
+    stdio: "ignore",
+  });
+}
 
 async function startBackgroundServer() {
   const logPath = codexRelayDataPath("server.log");

@@ -66,7 +66,7 @@ const preferencesStore = createFileRuntimePreferencesStore(
   process.env.CODEX_RELAY_PREFERENCES_PATH ?? (await prepareCodexRelayDataPath("preferences.json")),
 );
 const appServerMode = resolveCodexAppServerMode();
-const sharedAppServer = appServerMode === "socket" ? new CodexAppServerClient() : undefined;
+const sharedAppServer = appServerMode === "stdio" ? undefined : new CodexAppServerClient();
 if (sharedAppServer) {
   await sharedAppServer.initialize();
   process.once("SIGINT", () => stopSharedAppServer(130));
@@ -173,7 +173,7 @@ serve(
         pairingPayload,
         port: info.port,
         sharedAppServerRemoteAddress:
-          appServerMode === "socket" ? resolveCodexSharedAppServerRemoteAddress() : undefined,
+          appServerMode === "stdio" ? undefined : resolveCodexSharedAppServerRemoteAddress(),
       }),
     );
   },

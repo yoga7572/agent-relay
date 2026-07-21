@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   resolveCodexAppServerMode,
   resolveCodexAppServerSpawn,
+  resolveCodexManagedAppServerStart,
   resolveCodexSharedAppServerSpawn,
 } from "../src/codex-binary.js";
 
@@ -74,7 +75,27 @@ describe("Codex app-server spawn resolution", () => {
 
   it("rejects unknown app-server modes", () => {
     expect(() => resolveCodexAppServerMode({ CODEX_RELAY_APP_SERVER_MODE: "shared" })).toThrow(
-      'Expected "stdio" or "socket"',
+      'Expected "stdio", "socket", or "daemon"',
+    );
+  });
+
+  it("starts the managed daemon for Codex Desktop integration", () => {
+    expect(
+      resolveCodexManagedAppServerStart({
+        env: { CODEX_BIN: "/Users/me/.local/bin/codex" },
+        platform: "darwin",
+      }),
+    ).toEqual({
+      command: "/Users/me/.local/bin/codex",
+      args: ["app-server", "daemon", "start"],
+      shell: false,
+      windowsHide: false,
+    });
+  });
+
+  it("rejects managed daemon mode on native Windows", () => {
+    expect(() => resolveCodexManagedAppServerStart({ env: {}, platform: "win32" })).toThrow(
+      "only supported on macOS and Linux",
     );
   });
 

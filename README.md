@@ -58,9 +58,17 @@ npx codex-relay@latest approve XXXX-XXXX
 
 Your phone can now talk to your local Codex session.
 
-### 3. Optional: share a live session with your terminal
+### 3. Optional: share live sessions with Codex Desktop and your terminal
 
-The default relay uses its own Codex app-server process. To make mobile and a terminal TUI use the same shared app-server, start the relay with:
+The default relay uses its own Codex app-server process. On macOS, this fork can instead attach Agent Relay to Codex's managed daemon and prepare Codex Desktop to use the same Unix socket:
+
+```sh
+pnpm --filter codex-relay dev -- --codex-desktop
+```
+
+Fully quit and reopen Codex Desktop once after enabling this mode. New terminal TUIs can then attach with `codex resume --remote unix://`; an already-running Desktop or TUI process keeps its original connection until restarted.
+
+If you only need mobile and a terminal TUI to share a relay-owned app-server, start the relay with:
 
 ```sh
 npx codex-relay@latest --shared-app-server
@@ -148,14 +156,15 @@ release pull request and publishes it after that pull request is merged. See
 
 ## Common Commands
 
-| Command                                      | What it does                                        |
-| -------------------------------------------- | --------------------------------------------------- |
-| `npx codex-relay@latest`                     | Start the relay and print a pairing QR.             |
-| `npx codex-relay@latest --bg`                | Keep the relay running in the background.           |
-| `npx codex-relay@latest --shared-app-server` | Share live sessions with an attached terminal TUI.  |
-| `npx codex-relay@latest qr`                  | Print the current pairing QR for an existing relay. |
-| `npx codex-relay@latest approve XXXX-XXXX`   | Approve a pending mobile pairing request.           |
-| `npx codex-relay@latest clear`               | Sign out every paired mobile app.                   |
+| Command                                            | What it does                                         |
+| -------------------------------------------------- | ---------------------------------------------------- |
+| `npx codex-relay@latest`                           | Start the relay and print a pairing QR.              |
+| `npx codex-relay@latest --bg`                      | Keep the relay running in the background.            |
+| `npx codex-relay@latest --shared-app-server`       | Share live sessions with an attached terminal TUI.   |
+| `pnpm --filter codex-relay dev -- --codex-desktop` | Share the managed daemon with Codex Desktop and CLI. |
+| `npx codex-relay@latest qr`                        | Print the current pairing QR for an existing relay.  |
+| `npx codex-relay@latest approve XXXX-XXXX`         | Approve a pending mobile pairing request.            |
+| `npx codex-relay@latest clear`                     | Sign out every paired mobile app.                    |
 
 ## Configuration
 

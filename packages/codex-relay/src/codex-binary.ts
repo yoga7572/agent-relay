@@ -2,6 +2,7 @@ import { platform as currentPlatform } from "node:os";
 import { extname } from "node:path";
 
 const stdioAppServerArgs = ["app-server", "--listen", "stdio://"] as const;
+const managedAppServerArgs = ["app-server", "daemon", "start"] as const;
 const sharedWindowsServerUrl = "ws://127.0.0.1:8788";
 const windowsShellExtensions = new Set([".bat", ".cmd"]);
 
@@ -19,7 +20,7 @@ export type CodexAppServerSpawnInput = {
   readonly platform?: CodexSpawnPlatform;
 };
 
-export type CodexAppServerMode = "stdio" | "socket";
+export type CodexAppServerMode = "daemon" | "stdio" | "socket";
 
 export function resolveCodexAppServerMode(
   env: NodeJS.ProcessEnv = process.env,
@@ -31,8 +32,11 @@ export function resolveCodexAppServerMode(
   if (configuredMode === "socket") {
     return "socket";
   }
+  if (configuredMode === "daemon") {
+    return "daemon";
+  }
   throw new Error(
-    `Unsupported CODEX_RELAY_APP_SERVER_MODE ${JSON.stringify(configuredMode)}. Expected "stdio" or "socket".`,
+    `Unsupported CODEX_RELAY_APP_SERVER_MODE ${JSON.stringify(configuredMode)}. Expected "stdio", "socket", or "daemon".`,
   );
 }
 
@@ -64,6 +68,21 @@ export function resolveCodexSharedAppServerSpawn(
     args: ["app-server", "--listen", resolveCodexSharedAppServerRemoteAddress(platform)],
     shell: isWindows && shouldUseWindowsShell(command),
     windowsHide: isWindows,
+  };
+}
+
+export function resolveCodexManagedAppServerStart(
+  input: CodexAppServerSpawnInput = {},
+): CodexAppServerSpawn {
+  const platform = input.platform ?? currentPlatform();
+  if (platform === "win32") {
+    throw new Error("Codex managed app-server daemon mode is only supported on macOS and Linux.");
+  }
+  return {
+    command: resolveCodexBinary(input.env ?? process.env),
+    args: [...managedAppServerArgs],
+    shell: false,
+    windowsHide: false,
   };
 }
 
