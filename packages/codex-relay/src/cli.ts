@@ -9,10 +9,11 @@ import { dirname } from "node:path";
 import { setTimeout } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
-import { apiPaths } from "./api-schema.js";
+import { apiPaths, type ProviderDoctorResponse } from "./api-schema.js";
 import { readRunningRelayPid } from "./background-process.js";
 import { createTursoPairingSessionStore } from "./pairing-store.js";
 import { getConnectUrlGuidance } from "./pairing-url-candidates.js";
+import { runProviderDoctor } from "./provider-doctor.js";
 
 import { codexRelayDataPath, codexRelayHome, legacyCodexRelayDataPath } from "./paths.js";
 
@@ -61,6 +62,7 @@ Examples:
   ${npxCommand} --codex-desktop Share live sessions with Codex Desktop and CLI
   ${npxCommand} --bg         Start the relay in the background
   ${npxCommand} qr           Print the current pairing QR
+  ${npxCommand} doctor       Check provider CLI readiness
   ${npxCommand} clear        Sign out every paired mobile app
   ${npxCommand} approve CODE Approve a pending mobile pairing request`,
   )
@@ -111,7 +113,40 @@ program
     });
   });
 
+program
+  .command("doctor")
+  .description("Check Codex, Claude, and Cursor CLI readiness.")
+  .option("--json", "print machine-readable JSON")
+  .action(async (options) => {
+    const report = await runProviderDoctor();
+    if (options.json) {
+      console.log(JSON.stringify(report, null, 2));
+    } else {
+      printProviderDoctor(report);
+    }
+    if (!report.ok) {
+      process.exitCode = 1;
+    }
+  });
+
 await program.parseAsync();
+
+function printProviderDoctor(report: ProviderDoctorResponse) {
+  console.log("Agent Relay provider doctor");
+  for (const provider of report.providers) {
+    const marker =
+      provider.status === "ready"
+        ? "ok"
+        : provider.status === "action_required"
+          ? "action"
+          : "missing";
+    const version = provider.version ? ` (${provider.version})` : "";
+    console.log(`[${marker}] ${provider.provider}${version}: ${provider.message}`);
+    if (provider.action) {
+      console.log(`  Fix: ${provider.action}`);
+    }
+  }
+}
 
 function enableCodexDesktopIntegration() {
   if (process.platform !== "darwin") {

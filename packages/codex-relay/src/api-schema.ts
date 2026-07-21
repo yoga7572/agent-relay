@@ -305,6 +305,22 @@ export const ChatMessageSchema = z.object({
 
 export const AgentProviderNameSchema = z.enum(["codex", "claude", "cursor"]);
 
+export const ProviderDoctorStatusSchema = z.enum(["ready", "action_required", "unavailable"]);
+
+export const ProviderDoctorCheckSchema = z.object({
+  provider: AgentProviderNameSchema,
+  status: ProviderDoctorStatusSchema,
+  version: z.string().min(1).optional(),
+  message: z.string().min(1),
+  action: z.string().min(1).optional(),
+});
+
+export const ProviderDoctorResponseSchema = z.object({
+  ok: z.boolean(),
+  checkedAt: IsoDateTimeSchema,
+  providers: z.array(ProviderDoctorCheckSchema).length(AgentProviderNameSchema.options.length),
+});
+
 export const ThreadSummarySchema = z.object({
   id: z.string().min(1),
   provider: AgentProviderNameSchema.optional(),
@@ -798,6 +814,8 @@ export type PendingInputRequest = z.infer<typeof PendingInputRequestSchema>;
 export type PendingInputRequestQuestion = z.infer<typeof PendingInputRequestQuestionSchema>;
 export type PendingInputRequestOption = z.infer<typeof PendingInputRequestOptionSchema>;
 export type AgentProviderName = z.infer<typeof AgentProviderNameSchema>;
+export type ProviderDoctorCheck = z.infer<typeof ProviderDoctorCheckSchema>;
+export type ProviderDoctorResponse = z.infer<typeof ProviderDoctorResponseSchema>;
 export type ChatMessage = z.infer<typeof ChatMessageSchema>;
 export type ThreadSummary = z.infer<typeof ThreadSummarySchema>;
 export type StatusResponse = z.infer<typeof StatusResponseSchema>;
@@ -1065,6 +1083,7 @@ export const apiPaths = {
   sessionsClear: "/v1/sessions/clear",
   sessionRefresh: "/v1/session/refresh",
   status: "/v1/status",
+  doctor: "/v1/doctor",
   preferences: "/v1/preferences",
   pushNotifications: "/v1/notifications/push",
   rateLimits: "/v1/rate-limits",
@@ -1132,6 +1151,14 @@ export function createOpenApiDocument() {
           summary: "Local server status",
           responses: {
             "200": jsonResponse("StatusResponse"),
+          },
+        },
+      },
+      "/v1/doctor": {
+        get: {
+          summary: "Provider readiness diagnostics",
+          responses: {
+            "200": jsonResponse("ProviderDoctorResponse"),
           },
         },
       },
@@ -1489,6 +1516,31 @@ export function createOpenApiDocument() {
             runtimePreferencesByWorkspacePath: {
               type: "object",
               additionalProperties: { $ref: "#/components/schemas/RuntimePreferences" },
+            },
+          },
+        },
+        ProviderDoctorCheck: {
+          type: "object",
+          required: ["provider", "status", "message"],
+          properties: {
+            provider: { type: "string", enum: AgentProviderNameSchema.options },
+            status: { type: "string", enum: ProviderDoctorStatusSchema.options },
+            version: { type: "string" },
+            message: { type: "string" },
+            action: { type: "string" },
+          },
+        },
+        ProviderDoctorResponse: {
+          type: "object",
+          required: ["ok", "checkedAt", "providers"],
+          properties: {
+            ok: { type: "boolean" },
+            checkedAt: { type: "string", format: "date-time" },
+            providers: {
+              type: "array",
+              minItems: AgentProviderNameSchema.options.length,
+              maxItems: AgentProviderNameSchema.options.length,
+              items: { $ref: "#/components/schemas/ProviderDoctorCheck" },
             },
           },
         },

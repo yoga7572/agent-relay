@@ -25,6 +25,7 @@ import {
   RunThreadRequestSchema,
   RuntimePreferencesResponseSchema,
   RegisterPushNotificationRequestSchema,
+  ProviderDoctorResponseSchema,
   StatusResponseSchema,
   StreamThreadRunEventSchema,
   StreamThreadRunRequestSchema,
@@ -76,6 +77,7 @@ import {
   type RuntimeMode,
   type RuntimePreferences,
   type SandboxMode,
+  type ProviderDoctorResponse,
   type StatusResponse,
   type StreamThreadRunEvent,
   type SubmitThreadInputResponse,
@@ -152,6 +154,7 @@ import {
   createMemoryRuntimePreferencesStore,
   type RuntimePreferencesStore,
 } from "./preferences-store.js";
+import { runProviderDoctor } from "./provider-doctor.js";
 import {
   createSecurePairing,
   decryptFromMobile,
@@ -351,6 +354,7 @@ type AppOptions = {
   hookSecret?: string;
   pairing?: PairingOptions;
   preferences?: RuntimePreferencesStore;
+  providerDoctor?: () => Promise<ProviderDoctorResponse>;
   pushNotificationSender?: PushNotificationSender;
   tailscaleServeForPreviewUrl?: (input: {
     readonly url: string;
@@ -380,6 +384,7 @@ export function createApp(options: AppOptions = {}) {
     (options.agentProviders ?? defaultAgentProviders).map((provider) => [provider.name, provider]),
   );
   const preferences = options.preferences ?? createMemoryRuntimePreferencesStore();
+  const providerDoctor = options.providerDoctor ?? (() => runProviderDoctor());
   const workspacePath = resolve(
     options.workspacePath ?? process.env.CODEX_RELAY_WORKSPACE_PATH ?? defaultWorkspacePath,
   );
@@ -1176,6 +1181,11 @@ export function createApp(options: AppOptions = {}) {
       runtimePreferencesByWorkspacePath: await preferences.readByWorkspacePath(),
     });
 
+    return secureJson(c, options.pairing, secureSessionsByTokenHash, response);
+  });
+
+  app.get(apiPaths.doctor, async (c) => {
+    const response = ProviderDoctorResponseSchema.parse(await providerDoctor());
     return secureJson(c, options.pairing, secureSessionsByTokenHash, response);
   });
 

@@ -21,6 +21,7 @@ import {
 import { Colors, Fonts, MaxContentWidth, Spacing } from "@/constants/theme";
 import {
   getCodexRelayServerUrlCandidates,
+  getProviderDoctor,
   getPushNotificationSettings,
   registerPushNotifications,
   refreshSession,
@@ -30,6 +31,7 @@ import {
   type CodexRelayServerUrlCandidate,
 } from "@/lib/codex-relay-api";
 import { hapticSelection, hapticWarning } from "@/lib/haptics";
+import { providerLabel } from "@/lib/agent-provider";
 import {
   clearHotUpdaterLogs,
   formatHotUpdaterLogTime,
@@ -76,6 +78,12 @@ export default function SettingsScreen() {
     queryKey: serverStateKeys.rateLimits(),
     queryFn: serverStateQueryFns.rateLimits,
     enabled: connection === "connected",
+  });
+  const providerDoctorQuery = useQuery({
+    queryKey: ["provider-doctor"],
+    queryFn: getProviderDoctor,
+    enabled: connection === "connected",
+    staleTime: 30_000,
   });
   const machineName = statusQuery.data?.machineName;
   const computerName = hasPairedSession
@@ -537,6 +545,94 @@ export default function SettingsScreen() {
 
           {hasPairedSession ? (
             <Animated.View layout={settingsLayoutTransition} style={styles.section}>
+              <View style={styles.doctorSectionHeader}>
+                <ThemedText type="small" themeColor="textSecondary" style={styles.sectionLabel}>
+                  Provider Doctor
+                </ThemedText>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Refresh provider diagnostics"
+                  disabled={providerDoctorQuery.isFetching}
+                  onPress={() => void providerDoctorQuery.refetch()}
+                  style={({ pressed }) => pressed && styles.pressed}
+                >
+                  <ThemedText type="code" style={styles.doctorRefresh}>
+                    {providerDoctorQuery.isFetching ? "CHECKING" : "REFRESH"}
+                  </ThemedText>
+                </Pressable>
+              </View>
+              <Animated.View layout={settingsLayoutTransition} style={styles.usageCard}>
+                {providerDoctorQuery.data?.providers.map((provider, index, providers) => {
+                  const statusColor = providerDoctorStatusColor(provider.status);
+                  return (
+                    <Animated.View
+                      key={provider.provider}
+                      entering={settingsEnterTransition}
+                      exiting={settingsExitTransition}
+                      layout={settingsLayoutTransition}
+                      style={[
+                        styles.usageRow,
+                        index < providers.length - 1 && styles.usageRowDivider,
+                      ]}
+                    >
+                      <View style={styles.usageHeader}>
+                        <View style={styles.usageCopy}>
+                          <ThemedText type="smallBold" style={styles.usageTitle}>
+                            {providerLabel(provider.provider)}
+                            {provider.version ? ` · ${provider.version}` : null}
+                          </ThemedText>
+                          <ThemedText
+                            type="small"
+                            themeColor="textSecondary"
+                            style={styles.usageSubtitle}
+                          >
+                            {provider.message}
+                          </ThemedText>
+                        </View>
+                        <View style={[styles.usagePercentBadge, { borderColor: statusColor }]}>
+                          <ThemedText
+                            type="code"
+                            style={[styles.usagePercentText, { color: statusColor }]}
+                          >
+                            {providerDoctorStatusLabel(provider.status)}
+                          </ThemedText>
+                        </View>
+                      </View>
+                      {provider.action ? (
+                        <ThemedText type="code" style={styles.doctorAction}>
+                          {provider.action}
+                        </ThemedText>
+                      ) : null}
+                    </Animated.View>
+                  );
+                }) ?? (
+                  <Animated.View
+                    entering={settingsEnterTransition}
+                    layout={settingsLayoutTransition}
+                    style={styles.usageRow}
+                  >
+                    <View style={styles.usageCopy}>
+                      <ThemedText type="smallBold" style={styles.usageTitle}>
+                        Provider readiness
+                      </ThemedText>
+                      <ThemedText
+                        type="small"
+                        themeColor="textSecondary"
+                        style={styles.usageSubtitle}
+                      >
+                        {providerDoctorQuery.isError
+                          ? "Diagnostics unavailable from this relay"
+                          : "Checking Codex, Claude, and Cursor"}
+                      </ThemedText>
+                    </View>
+                  </Animated.View>
+                )}
+              </Animated.View>
+            </Animated.View>
+          ) : null}
+
+          {hasPairedSession ? (
+            <Animated.View layout={settingsLayoutTransition} style={styles.section}>
               <ThemedText type="small" themeColor="textSecondary" style={styles.sectionLabel}>
                 Notifications
               </ThemedText>
@@ -925,6 +1021,14 @@ function connectedComputerName(serverUrl: string) {
   }
 }
 
+function providerDoctorStatusLabel(status: "action_required" | "ready" | "unavailable") {
+  return status === "ready" ? "READY" : status === "action_required" ? "ACTION" : "MISSING";
+}
+
+function providerDoctorStatusColor(status: "action_required" | "ready" | "unavailable") {
+  return status === "ready" ? "#70D7A0" : status === "action_required" ? "#F2B84B" : "#FF8F82";
+}
+
 function compactServer(serverUrl: string) {
   return serverUrl ? serverUrl.replace(/^https?:\/\//, "") : "Not paired";
 }
@@ -1051,6 +1155,21 @@ const styles = StyleSheet.create({
     fontSize: 11,
     lineHeight: 16,
     opacity: 0.68,
+  },
+  doctorSectionHeader: {
+    alignItems: "center",
+    flexDirection: "row",
+    justifyContent: "space-between",
+  },
+  doctorRefresh: {
+    color: Colors.dark.textSecondary,
+    fontSize: 10,
+    lineHeight: 14,
+  },
+  doctorAction: {
+    color: "#F2B84B",
+    fontSize: 11,
+    lineHeight: 16,
   },
   projectLinkList: {
     backgroundColor: Colors.dark.backgroundElement,

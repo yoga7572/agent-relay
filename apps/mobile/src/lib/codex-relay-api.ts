@@ -14,6 +14,7 @@ import {
   ListWorkspaceFilesResponseSchema,
   ListWorkspaceDirectoriesResponseSchema,
   PairResponseSchema,
+  ProviderDoctorResponseSchema,
   PushNotificationSettingsResponseSchema,
   QueuedThreadInputActionResponseSchema,
   RateLimitsResponseSchema,
@@ -51,6 +52,7 @@ import {
   type ListThreadsResponse,
   type ListWorkspaceFilesResponse,
   type ListWorkspaceDirectoriesResponse,
+  type ProviderDoctorResponse,
   type PushNotificationSettingsResponse,
   type QueuedThreadInputActionResponse,
   type RateLimitsResponse,
@@ -557,6 +559,10 @@ function pairingCandidateFailureMessage(errors: PairingCandidateConnectionError[
 
 export async function getStatus(): Promise<StatusResponse> {
   return request(apiPaths.status, undefined, StatusResponseSchema.parse);
+}
+
+export async function getProviderDoctor(): Promise<ProviderDoctorResponse> {
+  return request(apiPaths.doctor, undefined, ProviderDoctorResponseSchema.parse);
 }
 
 export async function getVersion(): Promise<VersionResponse> {
