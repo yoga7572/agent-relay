@@ -5045,6 +5045,76 @@ describe("Agent Relay server routes", () => {
     expect(body).toContain("continued reply");
   });
 
+  it("polls a completed app-server turn when a shared daemon omits item notifications", async () => {
+    const workspacePath = await mkdtemp(join(tmpdir(), "codex-relay-workspace-"));
+    const now = Date.now() / 1000;
+    let turnStarted = false;
+    const completedTurn = {
+      id: "turn-polled",
+      items: [
+        {
+          id: "user-polled",
+          type: "userMessage",
+          content: [{ type: "text", text: "Continue by poll", text_elements: [] }],
+        },
+        { id: "assistant-polled", text: "polled reply", type: "agentMessage" },
+      ],
+      status: "completed",
+      startedAt: now,
+      completedAt: now,
+    };
+    const appThread = {
+      id: "app-thread-polled",
+      createdAt: now,
+      cwd: workspacePath,
+      modelProvider: "gpt-5.5",
+      name: "Polled thread",
+      preview: "Continue by poll",
+      source: "app",
+      status: { type: "idle" },
+      updatedAt: now,
+    };
+    const appServer = {
+      onNotification() {
+        return () => undefined;
+      },
+      onRequest() {
+        return () => undefined;
+      },
+      readThread: vi.fn<
+        (_threadId: string, options?: { includeTurns?: boolean }) => Promise<unknown>
+      >(async (_threadId, options) => ({
+        ...appThread,
+        turns: turnStarted && options?.includeTurns ? [completedTurn] : undefined,
+      })),
+      startTurn: vi.fn<() => Promise<unknown>>(async () => {
+        turnStarted = true;
+        return { ...completedTurn, items: [], status: "inProgress", completedAt: null };
+      }),
+    };
+    const app = createApp({
+      appServer: appServer as never,
+      codex: createMockCodex(),
+      workspacePath,
+    });
+
+    const response = await app.request("/v1/threads/app-thread-polled/runs/stream", {
+      method: "POST",
+      body: JSON.stringify({ prompt: "Continue by poll" }),
+      headers: { "content-type": "application/json" },
+    });
+    const body = await response.text();
+
+    expect(response.status).toBe(200);
+    expect(appServer.startTurn).toHaveBeenCalledTimes(1);
+    expect(appServer.readThread).toHaveBeenCalledWith("app-thread-polled", {
+      includeTurns: true,
+    });
+    expect(body).toContain("polled reply");
+    expect(body).toContain('"type":"thread.message.delta"');
+    expect(body).toContain('"state":"completed"');
+  });
+
   it("waits for an externally active app-server thread before starting a streamed turn", async () => {
     const workspacePath = await mkdtemp(join(tmpdir(), "codex-relay-workspace-"));
     const notificationHandlers = new Set<(notification: unknown) => void>();

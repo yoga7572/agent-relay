@@ -1058,6 +1058,7 @@ export async function runAppServerPromptStreamed(input: {
   let handedOffToQueuedTurn = false;
   let observedInputRequest = false;
   let producedTurnOutput = false;
+  let stopTurnCompletionPoll = (): void => undefined;
 
   let userMessage = appendMessage(input.messagesByThreadId, activeThreadId, {
     role: "user",
@@ -1287,7 +1288,10 @@ export async function runAppServerPromptStreamed(input: {
     resolveCompleted();
   }
 
-  function processReturnedTurn(turn: AppServerTurn) {
+  function processReturnedTurn(
+    turn: AppServerTurn,
+    options: { synthesizeAssistantDelta?: boolean } = {},
+  ) {
     if (finalizedTurnIds.has(turn.id)) {
       return;
     }
@@ -1308,7 +1312,10 @@ export async function runAppServerPromptStreamed(input: {
         userMessage = canonicalUserMessage;
         continue;
       }
-      const message = upsertAppServerItemMessage(
+      const messageAlreadyKnown = input.messagesByThreadId
+        .get(activeThreadId)
+        ?.some((candidate) => candidate.id === item.id);
+      let message = upsertAppServerItemMessage(
         input.messagesByThreadId,
         activeThreadId,
         turn.id,
@@ -1319,6 +1326,41 @@ export async function runAppServerPromptStreamed(input: {
       }
       if (message.role !== "user") {
         producedTurnOutput = true;
+      }
+      if (
+        options.synthesizeAssistantDelta &&
+        message.role === "assistant" &&
+        !messageAlreadyKnown &&
+        message.content
+      ) {
+        const content = message.content;
+        message = updateMessage(input.messagesByThreadId, activeThreadId, message.id, {
+          content: "",
+          state: "streaming",
+        });
+        sendSse(input.controller, input.encoder, input.secureSession, {
+          type: "thread.message.created",
+          thread: threadSummary,
+          message,
+        });
+        const patch = appendMessageDelta(
+          input.messagesByThreadId,
+          activeThreadId,
+          message.id,
+          content,
+        );
+        message = patch.message;
+        if (patch.delta) {
+          sendSse(input.controller, input.encoder, input.secureSession, {
+            type: "thread.message.delta",
+            threadId: activeThreadId,
+            messageId: message.id,
+            delta: patch.delta,
+          });
+        }
+        message = updateMessage(input.messagesByThreadId, activeThreadId, message.id, {
+          state: "completed",
+        });
       }
       if (message.role === "assistant" && turnIsRunning) {
         assistantMessageId = message.id;
@@ -1638,6 +1680,16 @@ export async function runAppServerPromptStreamed(input: {
     }
     debugStream("start turn complete", activeThreadId, turn.id);
     processReturnedTurn(turn);
+    if (isAppServerTurnRunning(turn)) {
+      stopTurnCompletionPoll = pollAppServerTurnCompletion({
+        appServer: input.appServer,
+        onTerminalTurn(turn) {
+          processReturnedTurn(turn, { synthesizeAssistantDelta: true });
+        },
+        threadId: activeThreadId,
+        turnId: turn.id,
+      });
+    }
     await completed;
   } catch (error) {
     debugStream(`failed ${errorMessage(error)}`, activeThreadId, activeTurnId);
@@ -1657,6 +1709,7 @@ export async function runAppServerPromptStreamed(input: {
       error: errorBody.error,
     });
   } finally {
+    stopTurnCompletionPoll();
     cleanupRequestHandler();
     if (!handedOffToQueuedTurn) {
       input.activeAppServerTurnIdsByThreadId.delete(activeThreadId);
@@ -1664,6 +1717,48 @@ export async function runAppServerPromptStreamed(input: {
     }
     closeSseController(input.controller);
   }
+}
+
+function pollAppServerTurnCompletion(input: {
+  appServer: CodexAppServerClient;
+  onTerminalTurn(turn: AppServerTurn): void;
+  threadId: string;
+  turnId: string;
+}) {
+  let stopped = false;
+  void (async () => {
+    while (!stopped) {
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      if (stopped) {
+        return;
+      }
+      try {
+        const thread = await input.appServer.readThread(input.threadId, { includeTurns: true });
+        if (stopped) {
+          return;
+        }
+        const turn = thread.turns?.find((candidate) => candidate.id === input.turnId);
+        if (!turn || isAppServerTurnRunning(turn)) {
+          continue;
+        }
+        relayDebugLog("app_server.turn.recovered_by_poll", {
+          threadId: input.threadId,
+          turnId: input.turnId,
+        });
+        input.onTerminalTurn(turn);
+        return;
+      } catch (error) {
+        relayDebugLog("app_server.turn.poll_failed", {
+          message: errorMessage(error),
+          threadId: input.threadId,
+          turnId: input.turnId,
+        });
+      }
+    }
+  })();
+  return () => {
+    stopped = true;
+  };
 }
 
 export function sendEmptyAppServerTurnError(input: {
