@@ -622,6 +622,33 @@ export const ThreadMutationResponseSchema = z.object({
   thread: ThreadSummarySchema,
 });
 
+export const ReviewTargetSchema = z.discriminatedUnion("type", [
+  z.object({ type: z.literal("uncommittedChanges") }),
+  z.object({ branch: z.string().trim().min(1), type: z.literal("baseBranch") }),
+  z.object({
+    sha: z.string().trim().min(1),
+    title: z.string().trim().min(1).optional(),
+    type: z.literal("commit"),
+  }),
+  z.object({ instructions: z.string().trim().min(1), type: z.literal("custom") }),
+]);
+
+export const ReviewThreadRequestSchema = z.object({
+  delivery: z.enum(["inline", "detached"]).default("detached"),
+  target: ReviewTargetSchema,
+});
+
+export const ReviewThreadResponseSchema = z.object({
+  messages: z.array(ChatMessageSchema).default([]),
+  reviewThreadId: z.string().min(1),
+  thread: ThreadSummarySchema,
+  turnId: z.string().min(1),
+});
+
+export const DeleteThreadResponseSchema = z.object({
+  deletedThreadId: z.string().min(1),
+});
+
 export const RunThreadRequestSchema = z
   .object({
     prompt: z.string().trim().min(1),
@@ -879,6 +906,10 @@ export type CreateThreadResponse = z.infer<typeof CreateThreadResponseSchema>;
 export type ForkThreadRequest = z.infer<typeof ForkThreadRequestSchema>;
 export type RenameThreadRequest = z.infer<typeof RenameThreadRequestSchema>;
 export type ThreadMutationResponse = z.infer<typeof ThreadMutationResponseSchema>;
+export type ReviewTarget = z.infer<typeof ReviewTargetSchema>;
+export type ReviewThreadRequest = z.infer<typeof ReviewThreadRequestSchema>;
+export type ReviewThreadResponse = z.infer<typeof ReviewThreadResponseSchema>;
+export type DeleteThreadResponse = z.infer<typeof DeleteThreadResponseSchema>;
 export type RunThreadRequest = z.infer<typeof RunThreadRequestSchema>;
 export type StreamThreadRunRequest = z.infer<typeof StreamThreadRunRequestSchema>;
 export type RunThreadResponse = z.infer<typeof RunThreadResponseSchema>;
@@ -1140,10 +1171,14 @@ export const apiPaths = {
   imageAttachment: (attachmentId: string) =>
     `/v1/attachments/images/${encodeURIComponent(attachmentId)}`,
   threads: "/v1/threads",
+  archivedThreads: "/v1/threads/archived",
   thread: (threadId: string) => `/v1/threads/${encodeURIComponent(threadId)}`,
   threadArchive: (threadId: string) => `/v1/threads/${encodeURIComponent(threadId)}`,
   threadFork: (threadId: string) => `/v1/threads/${encodeURIComponent(threadId)}/fork`,
+  threadPermanent: (threadId: string) => `/v1/threads/${encodeURIComponent(threadId)}/permanent`,
+  threadReview: (threadId: string) => `/v1/threads/${encodeURIComponent(threadId)}/review`,
   threadRename: (threadId: string) => `/v1/threads/${encodeURIComponent(threadId)}`,
+  threadUnarchive: (threadId: string) => `/v1/threads/${encodeURIComponent(threadId)}/unarchive`,
   threadContextWindow: (threadId: string) =>
     `/v1/threads/${encodeURIComponent(threadId)}/context-window`,
   threadGoal: (threadId: string) => `/v1/threads/${encodeURIComponent(threadId)}/goal`,
@@ -1244,6 +1279,16 @@ export function createOpenApiDocument() {
           },
         },
       },
+      "/v1/threads/archived": {
+        get: {
+          summary: "List archived Codex app-server threads",
+          responses: {
+            "200": jsonResponse("ListThreadsResponse"),
+            "409": jsonResponse("ErrorResponse"),
+            "502": jsonResponse("ErrorResponse"),
+          },
+        },
+      },
       "/v1/threads/{threadId}": {
         get: {
           summary: "Read a Codex thread with full available message history",
@@ -1295,6 +1340,41 @@ export function createOpenApiDocument() {
           responses: {
             "201": jsonResponse("CreateThreadResponse"),
             "400": jsonResponse("ErrorResponse"),
+            "404": jsonResponse("ErrorResponse"),
+            "409": jsonResponse("ErrorResponse"),
+            "502": jsonResponse("ErrorResponse"),
+          },
+        },
+      },
+      "/v1/threads/{threadId}/review": {
+        post: {
+          summary: "Start a Codex code review",
+          requestBody: jsonRequest("ReviewThreadRequest"),
+          responses: {
+            "201": jsonResponse("ReviewThreadResponse"),
+            "400": jsonResponse("ErrorResponse"),
+            "404": jsonResponse("ErrorResponse"),
+            "409": jsonResponse("ErrorResponse"),
+            "502": jsonResponse("ErrorResponse"),
+          },
+        },
+      },
+      "/v1/threads/{threadId}/unarchive": {
+        post: {
+          summary: "Restore an archived Codex app-server thread",
+          responses: {
+            "200": jsonResponse("ThreadMutationResponse"),
+            "404": jsonResponse("ErrorResponse"),
+            "409": jsonResponse("ErrorResponse"),
+            "502": jsonResponse("ErrorResponse"),
+          },
+        },
+      },
+      "/v1/threads/{threadId}/permanent": {
+        delete: {
+          summary: "Permanently delete an archived Codex app-server thread",
+          responses: {
+            "200": jsonResponse("DeleteThreadResponse"),
             "404": jsonResponse("ErrorResponse"),
             "409": jsonResponse("ErrorResponse"),
             "502": jsonResponse("ErrorResponse"),
@@ -1858,6 +1938,64 @@ export function createOpenApiDocument() {
           required: ["thread"],
           properties: {
             thread: { $ref: "#/components/schemas/ThreadSummary" },
+          },
+        },
+        ReviewThreadRequest: {
+          type: "object",
+          required: ["target"],
+          properties: {
+            delivery: { type: "string", enum: ["inline", "detached"], default: "detached" },
+            target: {
+              oneOf: [
+                {
+                  type: "object",
+                  required: ["type"],
+                  properties: { type: { type: "string", const: "uncommittedChanges" } },
+                },
+                {
+                  type: "object",
+                  required: ["branch", "type"],
+                  properties: {
+                    branch: { type: "string" },
+                    type: { type: "string", const: "baseBranch" },
+                  },
+                },
+                {
+                  type: "object",
+                  required: ["sha", "type"],
+                  properties: {
+                    sha: { type: "string" },
+                    title: { type: "string" },
+                    type: { type: "string", const: "commit" },
+                  },
+                },
+                {
+                  type: "object",
+                  required: ["instructions", "type"],
+                  properties: {
+                    instructions: { type: "string" },
+                    type: { type: "string", const: "custom" },
+                  },
+                },
+              ],
+            },
+          },
+        },
+        ReviewThreadResponse: {
+          type: "object",
+          required: ["messages", "reviewThreadId", "thread", "turnId"],
+          properties: {
+            messages: { type: "array", items: { $ref: "#/components/schemas/ChatMessage" } },
+            reviewThreadId: { type: "string" },
+            thread: { $ref: "#/components/schemas/ThreadSummary" },
+            turnId: { type: "string" },
+          },
+        },
+        DeleteThreadResponse: {
+          type: "object",
+          required: ["deletedThreadId"],
+          properties: {
+            deletedThreadId: { type: "string" },
           },
         },
         RunThreadRequest: {

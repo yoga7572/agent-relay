@@ -231,6 +231,18 @@ export type AppServerThreadSetNameParams = {
   threadId: string;
 };
 
+export type AppServerReviewTarget =
+  | { type: "uncommittedChanges" }
+  | { branch: string; type: "baseBranch" }
+  | { sha: string; title?: string | null; type: "commit" }
+  | { instructions: string; type: "custom" };
+
+export type AppServerReviewStartParams = {
+  delivery?: "inline" | "detached" | null;
+  target: AppServerReviewTarget;
+  threadId: string;
+};
+
 export type AppServerTurnStartParams = {
   approvalPolicy?: string | null;
   collaborationMode?: {
@@ -263,6 +275,14 @@ export type AppServerTurnSteerParams = {
 };
 
 export type AppServerThreadArchiveParams = {
+  threadId: string;
+};
+
+export type AppServerThreadDeleteParams = {
+  threadId: string;
+};
+
+export type AppServerThreadUnarchiveParams = {
   threadId: string;
 };
 
@@ -317,6 +337,17 @@ export class CodexAppServerClient {
     return response.data;
   }
 
+  async listArchivedThreads(limit = 80) {
+    const response = await this.request<{ data: AppServerThread[] }>("thread/list", {
+      limit,
+      sortKey: "updated_at",
+      sortDirection: "desc",
+      sourceKinds: [],
+      archived: true,
+    });
+    return response.data;
+  }
+
   async readThread(threadId: string, options: { includeTurns?: boolean } = {}) {
     const response = await this.request<{ thread: AppServerThread }>("thread/read", {
       threadId,
@@ -356,6 +387,13 @@ export class CodexAppServerClient {
     await this.request("thread/name/set", params);
   }
 
+  async startReview(params: AppServerReviewStartParams) {
+    return this.request<{ reviewThreadId: string | null; turn: AppServerTurn }>(
+      "review/start",
+      params,
+    );
+  }
+
   async startTurn(params: AppServerTurnStartParams) {
     const response = await this.request<{ turn: AppServerTurn }>("turn/start", params);
     return response.turn;
@@ -371,6 +409,15 @@ export class CodexAppServerClient {
 
   async archiveThread(params: AppServerThreadArchiveParams) {
     await this.request("thread/archive", params);
+  }
+
+  async unarchiveThread(params: AppServerThreadUnarchiveParams) {
+    const response = await this.request<{ thread: AppServerThread }>("thread/unarchive", params);
+    return response.thread;
+  }
+
+  async deleteThread(params: AppServerThreadDeleteParams) {
+    await this.request("thread/delete", params);
   }
 
   async getThreadGoal(params: AppServerThreadGoalGetParams) {

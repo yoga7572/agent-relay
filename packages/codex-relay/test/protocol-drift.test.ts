@@ -27,7 +27,9 @@ const srcDir = join(packageDir, "src");
 const SENT_REQUEST_METHODS = [
   "account/rateLimits/read",
   "model/list",
+  "review/start",
   "thread/archive",
+  "thread/delete",
   "thread/fork",
   "thread/goal/clear",
   "thread/goal/get",
@@ -37,6 +39,7 @@ const SENT_REQUEST_METHODS = [
   "thread/read",
   "thread/resume",
   "thread/start",
+  "thread/unarchive",
   "turn/interrupt",
   "turn/start",
   "turn/steer",

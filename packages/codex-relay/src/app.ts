@@ -5,6 +5,7 @@ import {
   CommitPushWorkspaceRequestSchema,
   CreateThreadRequestSchema,
   CreateThreadResponseSchema,
+  DeleteThreadResponseSchema,
   EncryptedPayloadSchema,
   ForkThreadRequestSchema,
   ImageAttachmentUploadResponseSchema,
@@ -23,6 +24,8 @@ import {
   KnownReasoningEffortSchema,
   ReasoningEffortSchema,
   RenameThreadRequestSchema,
+  ReviewThreadRequestSchema,
+  ReviewThreadResponseSchema,
   ResolveApprovalRequestSchema,
   ResolveApprovalResponseSchema,
   RunThreadRequestSchema,
@@ -2216,6 +2219,38 @@ export function createApp(options: AppOptions = {}) {
     return secureJson(c, options.pairing, secureSessionsByTokenHash, response);
   });
 
+  app.get(apiPaths.archivedThreads, async (c) => {
+    if (!appServer) {
+      return secureJson(
+        c,
+        options.pairing,
+        secureSessionsByTokenHash,
+        apiError("unsupported", "Archived thread history requires the Codex app-server."),
+        409,
+      );
+    }
+    try {
+      const archivedThreads = await appServer.listArchivedThreads();
+      return secureJson(
+        c,
+        options.pairing,
+        secureSessionsByTokenHash,
+        ListThreadsResponseSchema.parse({
+          threads: archivedThreads.map((thread) => mapAppServerThread(thread)),
+          source: "app-server",
+        }),
+      );
+    } catch (error) {
+      return secureJson(
+        c,
+        options.pairing,
+        secureSessionsByTokenHash,
+        apiError("archive_history_unavailable", errorMessage(error)),
+        502,
+      );
+    }
+  });
+
   app.patch("/v1/threads/:threadId", async (c) => {
     const threadId = c.req.param("threadId");
     const parsed = await parseRequestJson(
@@ -2345,6 +2380,168 @@ export function createApp(options: AppOptions = {}) {
         options.pairing,
         secureSessionsByTokenHash,
         apiError(status === 404 ? "not_found" : "fork_unavailable", message),
+        status,
+      );
+    }
+  });
+
+  app.post("/v1/threads/:threadId/review", async (c) => {
+    const threadId = c.req.param("threadId");
+    const parsed = await parseRequestJson(
+      c,
+      options.pairing,
+      secureSessionsByTokenHash,
+      ReviewThreadRequestSchema,
+    );
+    if (!parsed.success) {
+      return secureJson(
+        c,
+        options.pairing,
+        secureSessionsByTokenHash,
+        validationError(parsed.error),
+        400,
+      );
+    }
+    const knownThread = await ensureKnownThread({
+      appServer,
+      messagesByThreadId,
+      threadId,
+      threads,
+    });
+    if (!knownThread) {
+      return secureJson(
+        c,
+        options.pairing,
+        secureSessionsByTokenHash,
+        apiError("not_found", `Thread ${threadId} is not known to this server.`),
+        404,
+      );
+    }
+    if (!appServer || parsePrefixedThreadId(threadId)) {
+      return secureJson(
+        c,
+        options.pairing,
+        secureSessionsByTokenHash,
+        apiError("unsupported", "Code review requires a Codex app-server thread."),
+        409,
+      );
+    }
+
+    try {
+      const result = await appServer.startReview({
+        delivery: parsed.data.delivery,
+        target: parsed.data.target,
+        threadId,
+      });
+      const reviewThreadId = result.reviewThreadId ?? threadId;
+      let thread: ThreadSummary;
+      let messages: ChatMessage[];
+      try {
+        const reviewThread = await appServer.readThread(reviewThreadId, { includeTurns: true });
+        thread = rememberAppServerThread(threads, reviewThread);
+        messages = mapAppServerMessages(reviewThread);
+      } catch (error) {
+        if (reviewThreadId !== threadId) {
+          throw error;
+        }
+        thread = updateThread(threads, messagesByThreadId, threadId, {
+          activeTurnOrigin: "relay",
+          state: "running",
+        });
+        messages = messagesByThreadId.get(threadId) ?? [];
+      }
+      messagesByThreadId.set(reviewThreadId, messages);
+      activeAppServerTurnIdsByThreadId.set(reviewThreadId, result.turn.id);
+      return secureJson(
+        c,
+        options.pairing,
+        secureSessionsByTokenHash,
+        ReviewThreadResponseSchema.parse({
+          messages,
+          reviewThreadId,
+          thread,
+          turnId: result.turn.id,
+        }),
+        201,
+      );
+    } catch (error) {
+      const message = errorMessage(error);
+      const status = /active|in progress|running/i.test(message) ? 409 : 502;
+      return secureJson(
+        c,
+        options.pairing,
+        secureSessionsByTokenHash,
+        apiError("review_unavailable", message),
+        status,
+      );
+    }
+  });
+
+  app.post("/v1/threads/:threadId/unarchive", async (c) => {
+    const threadId = c.req.param("threadId");
+    if (!appServer || parsePrefixedThreadId(threadId)) {
+      return secureJson(
+        c,
+        options.pairing,
+        secureSessionsByTokenHash,
+        apiError("unsupported", "Thread restore requires a Codex app-server thread."),
+        409,
+      );
+    }
+    try {
+      const restoredThread = await appServer.unarchiveThread({ threadId });
+      const thread = rememberAppServerThread(threads, restoredThread);
+      return secureJson(
+        c,
+        options.pairing,
+        secureSessionsByTokenHash,
+        ThreadMutationResponseSchema.parse({ thread }),
+      );
+    } catch (error) {
+      const message = errorMessage(error);
+      const status = /not found|no rollout found/i.test(message) ? 404 : 502;
+      return secureJson(
+        c,
+        options.pairing,
+        secureSessionsByTokenHash,
+        apiError(status === 404 ? "not_found" : "restore_unavailable", message),
+        status,
+      );
+    }
+  });
+
+  app.delete("/v1/threads/:threadId/permanent", async (c) => {
+    const threadId = c.req.param("threadId");
+    if (!appServer || parsePrefixedThreadId(threadId)) {
+      return secureJson(
+        c,
+        options.pairing,
+        secureSessionsByTokenHash,
+        apiError("unsupported", "Permanent delete requires a Codex app-server thread."),
+        409,
+      );
+    }
+    try {
+      await appServer.deleteThread({ threadId });
+      threads.delete(threadId);
+      messagesByThreadId.delete(threadId);
+      activeAppServerTurnIdsByThreadId.delete(threadId);
+      queuedInputsByThreadId.delete(threadId);
+      steeringThreads.delete(threadId);
+      return secureJson(
+        c,
+        options.pairing,
+        secureSessionsByTokenHash,
+        DeleteThreadResponseSchema.parse({ deletedThreadId: threadId }),
+      );
+    } catch (error) {
+      const message = errorMessage(error);
+      const status = /not found|no rollout found/i.test(message) ? 404 : 502;
+      return secureJson(
+        c,
+        options.pairing,
+        secureSessionsByTokenHash,
+        apiError(status === 404 ? "not_found" : "delete_unavailable", message),
         status,
       );
     }

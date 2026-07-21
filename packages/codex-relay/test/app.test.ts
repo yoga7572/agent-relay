@@ -1759,7 +1759,7 @@ describe("Agent Relay server routes", () => {
     });
   });
 
-  it("renames and forks Codex app-server threads", async () => {
+  it("supports Codex app-server review and thread lifecycle actions", async () => {
     const workspacePath = await mkdtemp(join(tmpdir(), "codex-relay-workspace-"));
     const now = Date.now() / 1000;
     const sourceThread = {
@@ -1795,20 +1795,46 @@ describe("Agent Relay server routes", () => {
         },
       ],
     };
+    const reviewThread = {
+      ...sourceThread,
+      id: "app-thread-review",
+      name: "Review thread",
+      status: { type: "active" },
+      turns: [
+        {
+          id: "turn-review",
+          completedAt: null,
+          items: [],
+          startedAt: now,
+          status: "running",
+        },
+      ],
+    };
     const setThreadName = vi.fn<(params: { name: string; threadId: string }) => Promise<void>>(
       async () => undefined,
     );
     const forkThread = vi.fn<() => Promise<unknown>>(async () => forkedThread);
+    const deleteThread = vi.fn<() => Promise<void>>(async () => undefined);
+    const startReview = vi.fn<() => Promise<unknown>>(async () => ({
+      reviewThreadId: reviewThread.id,
+      turn: reviewThread.turns[0],
+    }));
     const appServer = {
+      deleteThread,
       forkThread,
+      listArchivedThreads: vi.fn<() => Promise<unknown[]>>(async () => [sourceThread]),
       onNotification() {
         return () => undefined;
       },
       onRequest() {
         return () => undefined;
       },
-      readThread: vi.fn<() => Promise<unknown>>(async () => sourceThread),
+      readThread: vi.fn<(threadId: string) => Promise<unknown>>(async (threadId) =>
+        threadId === reviewThread.id ? reviewThread : sourceThread,
+      ),
       setThreadName,
+      startReview,
+      unarchiveThread: vi.fn<() => Promise<unknown>>(async () => sourceThread),
     };
     const app = createApp({
       appServer: appServer as never,
@@ -1825,6 +1851,21 @@ describe("Agent Relay server routes", () => {
       method: "POST",
       body: JSON.stringify({ lastTurnId: "turn-before-fork" }),
       headers: { "content-type": "application/json" },
+    });
+    const reviewResponse = await app.request("/v1/threads/app-thread-lifecycle/review", {
+      method: "POST",
+      body: JSON.stringify({
+        delivery: "detached",
+        target: { type: "uncommittedChanges" },
+      }),
+      headers: { "content-type": "application/json" },
+    });
+    const archivedResponse = await app.request("/v1/threads/archived");
+    const unarchiveResponse = await app.request("/v1/threads/app-thread-lifecycle/unarchive", {
+      method: "POST",
+    });
+    const deleteResponse = await app.request("/v1/threads/app-thread-lifecycle/permanent", {
+      method: "DELETE",
     });
 
     expect(renameResponse.status).toBe(200);
@@ -1847,6 +1888,31 @@ describe("Agent Relay server routes", () => {
       lastTurnId: "turn-before-fork",
       threadId: "app-thread-lifecycle",
     });
+    expect(reviewResponse.status).toBe(201);
+    await expect(reviewResponse.json()).resolves.toMatchObject({
+      reviewThreadId: "app-thread-review",
+      thread: { id: "app-thread-review", state: "running" },
+      turnId: "turn-review",
+    });
+    expect(startReview).toHaveBeenCalledWith({
+      delivery: "detached",
+      target: { type: "uncommittedChanges" },
+      threadId: "app-thread-lifecycle",
+    });
+    expect(archivedResponse.status).toBe(200);
+    await expect(archivedResponse.json()).resolves.toMatchObject({
+      source: "app-server",
+      threads: [{ id: "app-thread-lifecycle" }],
+    });
+    expect(unarchiveResponse.status).toBe(200);
+    await expect(unarchiveResponse.json()).resolves.toMatchObject({
+      thread: { id: "app-thread-lifecycle" },
+    });
+    expect(deleteResponse.status).toBe(200);
+    await expect(deleteResponse.json()).resolves.toEqual({
+      deletedThreadId: "app-thread-lifecycle",
+    });
+    expect(deleteThread).toHaveBeenCalledWith({ threadId: "app-thread-lifecycle" });
   });
 
   it("reads an app-server thread goal", async () => {
