@@ -4,6 +4,7 @@ import {
   resolveCodexAppServerMode,
   resolveCodexAppServerSpawn,
   resolveCodexManagedAppServerStart,
+  resolveCodexSharedAppServerConnectAddress,
   resolveCodexSharedAppServerSpawn,
 } from "../src/codex-binary.js";
 
@@ -111,5 +112,58 @@ describe("Codex app-server spawn resolution", () => {
       shell: true,
       windowsHide: true,
     });
+  });
+
+  it("supports a loopback WebSocket for SSH forwarding on POSIX", () => {
+    const env = { CODEX_RELAY_APP_SERVER_REMOTE: "ws://127.0.0.1:9788" };
+
+    expect(resolveCodexSharedAppServerSpawn({ env, platform: "linux" })).toEqual({
+      command: "codex",
+      args: ["app-server", "--listen", "ws://127.0.0.1:9788"],
+      shell: false,
+      windowsHide: false,
+    });
+  });
+
+  it("rejects an unauthenticated non-loopback WebSocket", () => {
+    expect(() =>
+      resolveCodexSharedAppServerSpawn({
+        env: { CODEX_RELAY_APP_SERVER_REMOTE: "ws://0.0.0.0:8788" },
+        platform: "linux",
+      }),
+    ).toThrow("Prefer loopback plus an SSH tunnel");
+  });
+
+  it("protects a non-loopback WebSocket with a capability token digest", () => {
+    const token = "0123456789abcdef0123456789abcdef";
+    const env = {
+      CODEX_RELAY_APP_SERVER_AUTH_TOKEN: token,
+      CODEX_RELAY_APP_SERVER_REMOTE: "ws://0.0.0.0:8788",
+    };
+    const spawnConfig = resolveCodexSharedAppServerSpawn({ env, platform: "linux" });
+
+    expect(spawnConfig.args).toEqual([
+      "app-server",
+      "--listen",
+      "ws://0.0.0.0:8788",
+      "--ws-auth",
+      "capability-token",
+      "--ws-token-sha256",
+      "3eb1bd439947eb762998e566ccc2e099c791118b2f40579cc4f7da2b5061b7f9",
+    ]);
+    expect(spawnConfig.args).not.toContain(token);
+    expect(resolveCodexSharedAppServerConnectAddress("linux", env)).toBe("ws://127.0.0.1:8788");
+  });
+
+  it("rejects short app-server auth tokens", () => {
+    expect(() =>
+      resolveCodexSharedAppServerSpawn({
+        env: {
+          CODEX_RELAY_APP_SERVER_AUTH_TOKEN: "too-short",
+          CODEX_RELAY_APP_SERVER_REMOTE: "ws://0.0.0.0:8788",
+        },
+        platform: "linux",
+      }),
+    ).toThrow("at least 32 bytes");
   });
 });

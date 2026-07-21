@@ -1,6 +1,7 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { access, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { WebSocketServer, type WebSocket } from "ws";
@@ -171,6 +172,43 @@ describe("CodexAppServerClient shared socket mode", () => {
       await rm(codexHome, { force: true, recursive: true });
     }
   });
+
+  it("sends the configured bearer token to a TCP app-server", async () => {
+    const token = "0123456789abcdef0123456789abcdef";
+    const connections: WebSocket[] = [];
+    let authorization: string | undefined;
+    const server = createServer();
+    const webSocketServer = new WebSocketServer({ server });
+    webSocketServer.on("connection", (socket, request) => {
+      connections.push(socket);
+      authorization = request.headers.authorization;
+      socket.on("message", (data) => {
+        const rpcRequest = JSON.parse(String(data)) as JsonRpcRequest;
+        socket.send(JSON.stringify({ id: rpcRequest.id, result: {} }));
+      });
+    });
+    await listenTcp(server);
+    const port = (server.address() as AddressInfo).port;
+    vi.stubEnv("CODEX_RELAY_APP_SERVER_MODE", "socket");
+    vi.stubEnv("CODEX_RELAY_APP_SERVER_REMOTE", `ws://127.0.0.1:${port}`);
+    vi.stubEnv("CODEX_RELAY_APP_SERVER_AUTH_TOKEN", token);
+    const startSharedServer = vi.fn<() => Promise<never>>(async () => {
+      throw new Error("Expected the client to attach to the existing TCP app-server.");
+    });
+    const client = new CodexAppServerClient({ startSharedServer });
+
+    try {
+      await client.initialize();
+      expect(authorization).toBe(`Bearer ${token}`);
+      expect(startSharedServer).not.toHaveBeenCalled();
+    } finally {
+      client.close();
+      for (const socket of connections) {
+        socket.terminate();
+      }
+      await closeWebSocketServer(webSocketServer, server);
+    }
+  });
 });
 
 async function startSharedSocketServer(socketPath: string): Promise<SharedSocketServer> {
@@ -226,6 +264,34 @@ function listen(server: Server, socketPath: string) {
     server.listen(socketPath, () => {
       server.off("error", reject);
       resolve();
+    });
+  });
+}
+
+function listenTcp(server: Server) {
+  return new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => {
+      server.off("error", reject);
+      resolve();
+    });
+  });
+}
+
+function closeWebSocketServer(webSocketServer: WebSocketServer, server: Server) {
+  return new Promise<void>((resolve, reject) => {
+    webSocketServer.close((error) => {
+      if (error) {
+        reject(error);
+        return;
+      }
+      server.close((serverError) => {
+        if (serverError) {
+          reject(serverError);
+          return;
+        }
+        resolve();
+      });
     });
   });
 }

@@ -11,6 +11,8 @@ import {
   resolveCodexAppServerMode,
   resolveCodexAppServerSpawn,
   resolveCodexManagedAppServerStart,
+  resolveCodexSharedAppServerAuthToken,
+  resolveCodexSharedAppServerConnectAddress,
   resolveCodexSharedAppServerRemoteAddress,
   resolveCodexSharedAppServerSpawn,
 } from "./codex-binary.js";
@@ -567,12 +569,17 @@ export class CodexAppServerClient {
   }
 
   private async connectSharedCodexAppServer() {
-    const remoteAddress = resolveCodexSharedAppServerRemoteAddress();
+    const remoteAddress = resolveCodexSharedAppServerConnectAddress();
+    const authToken = resolveCodexSharedAppServerAuthToken();
     const socket = new WebSocket(
       remoteAddress === "unix://"
         ? `ws+unix://${sharedCodexAppServerSocketPath()}:/`
         : remoteAddress,
       {
+        headers:
+          authToken && remoteAddress.startsWith("ws://")
+            ? { authorization: `Bearer ${authToken}` }
+            : undefined,
         perMessageDeflate: false,
       },
     );
@@ -816,7 +823,7 @@ async function startManagedCodexAppServer() {
     );
   }
 
-  const remoteAddress = resolveCodexSharedAppServerRemoteAddress();
+  const remoteAddress = resolveCodexSharedAppServerConnectAddress();
   for (let attempt = 0; attempt < 100; attempt += 1) {
     try {
       await waitForSharedCodexAppServer(remoteAddress);
@@ -851,7 +858,7 @@ async function startSharedCodexAppServer() {
     exitReason = signal ?? code ?? 1;
   });
 
-  const remoteAddress = resolveCodexSharedAppServerRemoteAddress();
+  const remoteAddress = resolveCodexSharedAppServerConnectAddress();
   for (let attempt = 0; attempt < 100; attempt += 1) {
     if (spawnError) {
       throw new Error(`Failed to start the shared Codex app-server: ${spawnError.message}`);
