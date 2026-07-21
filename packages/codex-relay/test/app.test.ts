@@ -1759,6 +1759,96 @@ describe("Agent Relay server routes", () => {
     });
   });
 
+  it("renames and forks Codex app-server threads", async () => {
+    const workspacePath = await mkdtemp(join(tmpdir(), "codex-relay-workspace-"));
+    const now = Date.now() / 1000;
+    const sourceThread = {
+      id: "app-thread-lifecycle",
+      preview: "Original thread",
+      createdAt: now,
+      updatedAt: now,
+      status: { type: "idle" },
+      cwd: workspacePath,
+      source: "app",
+      modelProvider: "openai",
+      name: "Original thread",
+      turns: [],
+    };
+    const forkedThread = {
+      ...sourceThread,
+      id: "app-thread-forked",
+      name: "Forked thread",
+      turns: [
+        {
+          id: "turn-before-fork",
+          completedAt: now,
+          items: [
+            {
+              id: "fork-user",
+              content: [{ type: "text", text: "Keep this context", text_elements: [] }],
+              type: "userMessage",
+            },
+            { id: "fork-agent", text: "Context kept", type: "agentMessage" },
+          ],
+          startedAt: now,
+          status: "completed",
+        },
+      ],
+    };
+    const setThreadName = vi.fn<(params: { name: string; threadId: string }) => Promise<void>>(
+      async () => undefined,
+    );
+    const forkThread = vi.fn<() => Promise<unknown>>(async () => forkedThread);
+    const appServer = {
+      forkThread,
+      onNotification() {
+        return () => undefined;
+      },
+      onRequest() {
+        return () => undefined;
+      },
+      readThread: vi.fn<() => Promise<unknown>>(async () => sourceThread),
+      setThreadName,
+    };
+    const app = createApp({
+      appServer: appServer as never,
+      codex: createMockCodex(),
+      workspacePath,
+    });
+
+    const renameResponse = await app.request("/v1/threads/app-thread-lifecycle", {
+      method: "PATCH",
+      body: JSON.stringify({ name: "Renamed from mobile" }),
+      headers: { "content-type": "application/json" },
+    });
+    const forkResponse = await app.request("/v1/threads/app-thread-lifecycle/fork", {
+      method: "POST",
+      body: JSON.stringify({ lastTurnId: "turn-before-fork" }),
+      headers: { "content-type": "application/json" },
+    });
+
+    expect(renameResponse.status).toBe(200);
+    await expect(renameResponse.json()).resolves.toMatchObject({
+      thread: { id: "app-thread-lifecycle", title: "Renamed from mobile" },
+    });
+    expect(setThreadName).toHaveBeenCalledWith({
+      name: "Renamed from mobile",
+      threadId: "app-thread-lifecycle",
+    });
+    expect(forkResponse.status).toBe(201);
+    await expect(forkResponse.json()).resolves.toMatchObject({
+      thread: { id: "app-thread-forked", title: "Forked thread" },
+      messages: [
+        { id: "fork-user", content: "Keep this context", role: "user" },
+        { id: "fork-agent", content: "Context kept", role: "assistant" },
+      ],
+    });
+    expect(forkThread).toHaveBeenCalledWith({
+      lastTurnId: "turn-before-fork",
+      threadId: "app-thread-lifecycle",
+    });
+  });
+
   it("reads an app-server thread goal", async () => {
     const workspacePath = await mkdtemp(join(tmpdir(), "codex-relay-workspace-"));
     const now = Date.now() / 1000;

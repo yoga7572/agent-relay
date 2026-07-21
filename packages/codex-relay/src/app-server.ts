@@ -221,6 +221,16 @@ export type AppServerThreadResumeParams = {
   threadId: string;
 };
 
+export type AppServerThreadForkParams = {
+  lastTurnId?: string | null;
+  threadId: string;
+};
+
+export type AppServerThreadSetNameParams = {
+  name: string;
+  threadId: string;
+};
+
 export type AppServerTurnStartParams = {
   approvalPolicy?: string | null;
   collaborationMode?: {
@@ -335,6 +345,15 @@ export class CodexAppServerClient {
   async resumeThread(params: AppServerThreadResumeParams) {
     const response = await this.request<{ thread: AppServerThread }>("thread/resume", params);
     return response.thread;
+  }
+
+  async forkThread(params: AppServerThreadForkParams) {
+    const response = await this.request<{ thread: AppServerThread }>("thread/fork", params);
+    return response.thread;
+  }
+
+  async setThreadName(params: AppServerThreadSetNameParams) {
+    await this.request("thread/name/set", params);
   }
 
   async startTurn(params: AppServerTurnStartParams) {

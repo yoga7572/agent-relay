@@ -610,6 +610,18 @@ export const CreateThreadResponseSchema = z.object({
   result: z.string().optional(),
 });
 
+export const ForkThreadRequestSchema = z.object({
+  lastTurnId: z.string().trim().min(1).optional(),
+});
+
+export const RenameThreadRequestSchema = z.object({
+  name: z.string().trim().min(1).max(120),
+});
+
+export const ThreadMutationResponseSchema = z.object({
+  thread: ThreadSummarySchema,
+});
+
 export const RunThreadRequestSchema = z
   .object({
     prompt: z.string().trim().min(1),
@@ -864,6 +876,9 @@ export type PairEncryptedPayload = z.infer<typeof PairEncryptedPayloadSchema>;
 export type ErrorResponse = z.infer<typeof ErrorResponseSchema>;
 export type CreateThreadRequest = z.infer<typeof CreateThreadRequestSchema>;
 export type CreateThreadResponse = z.infer<typeof CreateThreadResponseSchema>;
+export type ForkThreadRequest = z.infer<typeof ForkThreadRequestSchema>;
+export type RenameThreadRequest = z.infer<typeof RenameThreadRequestSchema>;
+export type ThreadMutationResponse = z.infer<typeof ThreadMutationResponseSchema>;
 export type RunThreadRequest = z.infer<typeof RunThreadRequestSchema>;
 export type StreamThreadRunRequest = z.infer<typeof StreamThreadRunRequestSchema>;
 export type RunThreadResponse = z.infer<typeof RunThreadResponseSchema>;
@@ -1127,6 +1142,8 @@ export const apiPaths = {
   threads: "/v1/threads",
   thread: (threadId: string) => `/v1/threads/${encodeURIComponent(threadId)}`,
   threadArchive: (threadId: string) => `/v1/threads/${encodeURIComponent(threadId)}`,
+  threadFork: (threadId: string) => `/v1/threads/${encodeURIComponent(threadId)}/fork`,
+  threadRename: (threadId: string) => `/v1/threads/${encodeURIComponent(threadId)}`,
   threadContextWindow: (threadId: string) =>
     `/v1/threads/${encodeURIComponent(threadId)}/context-window`,
   threadGoal: (threadId: string) => `/v1/threads/${encodeURIComponent(threadId)}/goal`,
@@ -1256,6 +1273,30 @@ export function createOpenApiDocument() {
           responses: {
             "200": jsonResponse("ArchiveThreadResponse"),
             "404": jsonResponse("ErrorResponse"),
+            "502": jsonResponse("ErrorResponse"),
+          },
+        },
+        patch: {
+          summary: "Rename a Codex app-server thread",
+          requestBody: jsonRequest("RenameThreadRequest"),
+          responses: {
+            "200": jsonResponse("ThreadMutationResponse"),
+            "400": jsonResponse("ErrorResponse"),
+            "404": jsonResponse("ErrorResponse"),
+            "409": jsonResponse("ErrorResponse"),
+            "502": jsonResponse("ErrorResponse"),
+          },
+        },
+      },
+      "/v1/threads/{threadId}/fork": {
+        post: {
+          summary: "Fork a Codex app-server thread",
+          requestBody: jsonRequest("ForkThreadRequest"),
+          responses: {
+            "201": jsonResponse("CreateThreadResponse"),
+            "400": jsonResponse("ErrorResponse"),
+            "404": jsonResponse("ErrorResponse"),
+            "409": jsonResponse("ErrorResponse"),
             "502": jsonResponse("ErrorResponse"),
           },
         },
@@ -1797,6 +1838,26 @@ export function createOpenApiDocument() {
             thread: { $ref: "#/components/schemas/ThreadSummary" },
             messages: { type: "array", items: { $ref: "#/components/schemas/ChatMessage" } },
             result: { type: "string" },
+          },
+        },
+        ForkThreadRequest: {
+          type: "object",
+          properties: {
+            lastTurnId: { type: "string" },
+          },
+        },
+        RenameThreadRequest: {
+          type: "object",
+          required: ["name"],
+          properties: {
+            name: { type: "string", maxLength: 120 },
+          },
+        },
+        ThreadMutationResponse: {
+          type: "object",
+          required: ["thread"],
+          properties: {
+            thread: { $ref: "#/components/schemas/ThreadSummary" },
           },
         },
         RunThreadRequest: {

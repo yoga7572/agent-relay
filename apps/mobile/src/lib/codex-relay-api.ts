@@ -5,6 +5,7 @@ import {
   CheckoutWorkspaceBranchRequestSchema,
   CommitPushWorkspaceRequestSchema,
   CreateThreadResponseSchema,
+  ForkThreadRequestSchema,
   InterruptThreadRunResponseSchema,
   ImageAttachmentUploadResponseSchema,
   ListModelsResponseSchema,
@@ -18,6 +19,7 @@ import {
   PushNotificationSettingsResponseSchema,
   QueuedThreadInputActionResponseSchema,
   RateLimitsResponseSchema,
+  RenameThreadRequestSchema,
   ResolveApprovalResponseSchema,
   RuntimePreferencesResponseSchema,
   RunThreadResponseSchema,
@@ -27,6 +29,7 @@ import {
   ThreadDetailResponseSchema,
   ThreadGoalResponseSchema,
   ThreadMessageDetailResponseSchema,
+  ThreadMutationResponseSchema,
   RegisterPushNotificationRequestSchema,
   UpdateThreadGoalRequestSchema,
   UpdateWorkspaceFileContentRequestSchema,
@@ -45,6 +48,7 @@ import {
   type CommitPushWorkspaceRequest,
   type CreateThreadRequest,
   type CreateThreadResponse,
+  type ForkThreadRequest,
   type ImageAttachmentUploadResponse,
   type ListModelsResponse,
   type ListQueuedThreadInputsResponse,
@@ -56,6 +60,7 @@ import {
   type PushNotificationSettingsResponse,
   type QueuedThreadInputActionResponse,
   type RateLimitsResponse,
+  type RenameThreadRequest,
   type ResolveApprovalRequest,
   type ResolveApprovalResponse,
   type RuntimePreferencesResponse,
@@ -71,6 +76,7 @@ import {
   type ThreadGoalResponse,
   type ThreadMessageDetailField,
   type ThreadMessageDetailResponse,
+  type ThreadMutationResponse,
   type UpdateThreadGoalRequest,
   type UpdateWorkspaceFileContentRequest,
   type UpdateRuntimePreferencesRequest,
@@ -620,6 +626,34 @@ export async function archiveThread(threadId: string): Promise<ArchiveThreadResp
     apiPaths.threadArchive(threadId),
     { method: "DELETE" },
     ArchiveThreadResponseSchema.parse,
+  );
+}
+
+export async function forkThread(
+  threadId: string,
+  body: ForkThreadRequest = {},
+): Promise<CreateThreadResponse> {
+  return request(
+    apiPaths.threadFork(threadId),
+    {
+      body: encryptRequestPayload(ForkThreadRequestSchema.parse(body)),
+      method: "POST",
+    },
+    CreateThreadResponseSchema.parse,
+  );
+}
+
+export async function renameThread(
+  threadId: string,
+  body: RenameThreadRequest,
+): Promise<ThreadMutationResponse> {
+  return request(
+    apiPaths.threadRename(threadId),
+    {
+      body: encryptRequestPayload(RenameThreadRequestSchema.parse(body)),
+      method: "PATCH",
+    },
+    ThreadMutationResponseSchema.parse,
   );
 }
 

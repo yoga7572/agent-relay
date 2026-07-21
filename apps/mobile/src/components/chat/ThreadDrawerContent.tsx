@@ -29,7 +29,11 @@ import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context"
 import { StyleSheet } from "react-native-unistyles";
 
 import { FaGithub } from "@/assets/icons/fa";
-import { SheetActionRow } from "@/components/ui/bottom-sheet";
+import {
+  AppBottomSheet,
+  AppBottomSheetTextInput,
+  SheetActionRow,
+} from "@/components/ui/bottom-sheet";
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
 import { Text } from "@/components/ui/text";
@@ -45,8 +49,10 @@ import {
   fetchThreadState,
   fetchThreadsState,
   fetchWorkspaceDirectoriesState,
+  forkThreadServerState,
   optimisticallyArchiveThreadState,
   restoreOptimisticArchiveThreadState,
+  renameThreadServerState,
   serverStateKeys,
   serverStateQueryFns,
   setThreadDetailState,
@@ -202,6 +208,21 @@ export function ThreadDrawerContent(props: ThreadDrawerContentProps) {
       await queryClient.invalidateQueries({ queryKey: serverStateKeys.threads() });
     },
   });
+  const forkThreadMutation = useMutation({
+    mutationFn: (threadId: string) => forkThreadServerState(queryClient, threadId),
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: serverStateKeys.threads() });
+    },
+  });
+  const renameThreadMutation = useMutation({
+    mutationFn: (input: { name: string; threadId: string }) =>
+      renameThreadServerState(queryClient, input.threadId, input.name),
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: serverStateKeys.threads() });
+    },
+  });
+  const [threadActionThread, setThreadActionThread] = useState<ThreadSummary>();
+  const [threadNameDraft, setThreadNameDraft] = useState("");
   const activeThreadId = useSelector(() => chatStore$.activeThreadId.get());
   const statusQuery = useQuery({
     queryKey: serverStateKeys.status(),
@@ -334,14 +355,70 @@ export function ThreadDrawerContent(props: ThreadDrawerContentProps) {
     workspacePath,
   });
 
+  const openThreadActions = useCallback((thread: ThreadSummary) => {
+    hapticSelection();
+    setThreadActionThread(thread);
+    setThreadNameDraft(thread.title);
+  }, []);
+
+  const forkSelectedThread = useCallback(async () => {
+    if (!threadActionThread || forkThreadMutation.isPending) {
+      return;
+    }
+    try {
+      const response = await forkThreadMutation.mutateAsync(threadActionThread.id);
+      setThreadActionThread(undefined);
+      setActiveThread(response.thread.id);
+      setConnection("connected");
+      hapticSuccess();
+      props.navigation.closeDrawer();
+    } catch (caught) {
+      Alert.alert(
+        "Unable to fork thread",
+        caught instanceof Error ? caught.message : "The Codex app-server rejected this fork.",
+      );
+    }
+  }, [forkThreadMutation, props.navigation, threadActionThread]);
+
+  const renameSelectedThread = useCallback(async () => {
+    const name = threadNameDraft.trim();
+    if (!threadActionThread || !name || renameThreadMutation.isPending) {
+      return;
+    }
+    try {
+      const response = await renameThreadMutation.mutateAsync({
+        name,
+        threadId: threadActionThread.id,
+      });
+      setThreadActionThread(response.thread);
+      setThreadNameDraft(response.thread.title);
+      setConnection("connected");
+      hapticSuccess();
+    } catch (caught) {
+      Alert.alert(
+        "Unable to rename thread",
+        caught instanceof Error ? caught.message : "The Codex app-server rejected this name.",
+      );
+    }
+  }, [renameThreadMutation, threadActionThread, threadNameDraft]);
+
+  const archiveSelectedThread = useCallback(() => {
+    if (!threadActionThread) {
+      return;
+    }
+    const thread = threadActionThread;
+    setThreadActionThread(undefined);
+    confirmArchiveThread(thread);
+  }, [confirmArchiveThread, threadActionThread]);
+
   const renderDrawerRow = useCallback(
     ({ item }: LegendListRenderItemProps<DrawerRow>) => (
       <DrawerRowItem
         archiveThreadPending={archiveThreadMutation.isPending}
         isCreatingThread={isCreatingThread}
         item={item}
-        onArchiveThread={confirmArchiveThread}
         onCreateThread={createNewThread}
+        onOpenThreadActions={openThreadActions}
         onSelectThread={selectThread}
         onToggleProject={toggleProject}
         selected={item.kind === "thread" && item.thread.id === activeThreadId}
@@ -351,9 +428,9 @@ export function ThreadDrawerContent(props: ThreadDrawerContentProps) {
     [
       activeThreadId,
       archiveThreadMutation.isPending,
-      confirmArchiveThread,
       createNewThread,
       isCreatingThread,
+      openThreadActions,
       selectThread,
       toggleProject,
       workspacePath,
@@ -425,6 +502,20 @@ export function ThreadDrawerContent(props: ThreadDrawerContentProps) {
         visible={isWorkspaceSheetVisible}
         workspaceBrowser={workspaceBrowser}
         workspaceRows={workspaceRows}
+      />
+      <ThreadActionsSheet
+        busy={
+          archiveThreadMutation.isPending ||
+          forkThreadMutation.isPending ||
+          renameThreadMutation.isPending
+        }
+        nameDraft={threadNameDraft}
+        onArchive={archiveSelectedThread}
+        onClose={() => setThreadActionThread(undefined)}
+        onFork={() => void forkSelectedThread()}
+        onNameChange={setThreadNameDraft}
+        onRename={() => void renameSelectedThread()}
+        thread={threadActionThread}
       />
       {props.showResizeHandle ? (
         <GestureDetector gesture={sidebarResizeGesture}>
@@ -751,8 +842,8 @@ type DrawerRowItemProps = {
   archiveThreadPending: boolean;
   isCreatingThread: boolean;
   item: DrawerRow;
-  onArchiveThread: (thread: ThreadSummary) => void;
   onCreateThread: (workspacePath: string | undefined) => Promise<void>;
+  onOpenThreadActions: (thread: ThreadSummary) => void;
   onSelectThread: (threadId: string) => void;
   onToggleProject: (projectKey: string) => void;
   selected: boolean;
@@ -763,8 +854,8 @@ const DrawerRowItem = memo(function DrawerRowItem({
   archiveThreadPending,
   isCreatingThread,
   item,
-  onArchiveThread,
   onCreateThread,
+  onOpenThreadActions,
   onSelectThread,
   onToggleProject,
   selected,
@@ -862,14 +953,14 @@ const DrawerRowItem = memo(function DrawerRowItem({
         )}
       </Pressable>
       <Button
-        accessibilityLabel={`Archive thread ${item.thread.title}`}
+        accessibilityLabel={`Thread actions for ${item.thread.title}`}
         disabled={archiveThreadPending}
-        onPress={() => onArchiveThread(item.thread)}
+        onPress={() => onOpenThreadActions(item.thread)}
         size="icon"
         variant="ghost"
         className="size-8 rounded-md"
       >
-        <Icon name="archive" size={14} tintColor={theme.textSecondary} />
+        <Icon name="menu" size={14} tintColor={theme.textSecondary} />
       </Button>
     </View>
   );
@@ -881,8 +972,8 @@ function areDrawerRowItemsEqual(previous: DrawerRowItemProps, next: DrawerRowIte
     previous.isCreatingThread !== next.isCreatingThread ||
     previous.item.kind !== next.item.kind ||
     previous.item.id !== next.item.id ||
-    previous.onArchiveThread !== next.onArchiveThread ||
     previous.onCreateThread !== next.onCreateThread ||
+    previous.onOpenThreadActions !== next.onOpenThreadActions ||
     previous.onSelectThread !== next.onSelectThread ||
     previous.onToggleProject !== next.onToggleProject ||
     previous.selected !== next.selected ||
@@ -914,6 +1005,90 @@ function areDrawerRowItemsEqual(previous: DrawerRowItemProps, next: DrawerRowIte
   }
 
   return true;
+}
+
+function ThreadActionsSheet({
+  busy,
+  nameDraft,
+  onArchive,
+  onClose,
+  onFork,
+  onNameChange,
+  onRename,
+  thread,
+}: {
+  busy: boolean;
+  nameDraft: string;
+  onArchive: () => void;
+  onClose: () => void;
+  onFork: () => void;
+  onNameChange: (value: string) => void;
+  onRename: () => void;
+  thread: ThreadSummary | undefined;
+}) {
+  const theme = useTheme();
+  const provider = thread ? (thread.provider ?? providerFromThreadId(thread.id)) : undefined;
+  const supportsCodexLifecycle = !provider || provider === "codex";
+  const lifecycleSubtitle = supportsCodexLifecycle
+    ? undefined
+    : "This action is available for Codex app-server threads.";
+
+  return (
+    <AppBottomSheet
+      onClose={onClose}
+      scrollable={false}
+      subtitle={thread?.title}
+      title="Thread actions"
+      visible={Boolean(thread)}
+    >
+      <View style={styles.threadActionNameBlock}>
+        <AppBottomSheetTextInput
+          accessibilityLabel="Thread name"
+          editable={!busy && supportsCodexLifecycle}
+          maxLength={120}
+          onChangeText={onNameChange}
+          placeholder="Thread name"
+          placeholderTextColor={theme.textSecondary}
+          returnKeyType="done"
+          onSubmitEditing={onRename}
+          style={[
+            styles.threadActionNameInput,
+            {
+              backgroundColor: theme.background,
+              borderColor: theme.backgroundSelected,
+              color: theme.text,
+            },
+          ]}
+          value={nameDraft}
+        />
+      </View>
+      <SheetActionRow
+        accessibilityLabel="Save thread name"
+        disabled={busy || !supportsCodexLifecycle || !nameDraft.trim()}
+        icon="newChat"
+        onPress={onRename}
+        subtitle={lifecycleSubtitle}
+        title="Save name"
+      />
+      <SheetActionRow
+        accessibilityLabel="Fork thread"
+        disabled={busy || !supportsCodexLifecycle}
+        icon="copy"
+        onPress={onFork}
+        subtitle={lifecycleSubtitle ?? "Create a new thread with this conversation context."}
+        title="Fork thread"
+      />
+      <SheetActionRow
+        accessibilityLabel="Archive thread"
+        disabled={busy}
+        icon="archive"
+        iconTintColor="#F08A78"
+        onPress={onArchive}
+        subtitle="Hide this thread from the active list."
+        title="Archive thread"
+      />
+    </AppBottomSheet>
+  );
 }
 
 function DrawerListHeader({
@@ -1685,6 +1860,20 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     marginRight: 10,
     width: 24,
+  },
+  threadActionNameBlock: {
+    paddingBottom: 6,
+    paddingHorizontal: 8,
+  },
+  threadActionNameInput: {
+    borderCurve: "continuous",
+    borderRadius: 10,
+    borderWidth: StyleSheet.hairlineWidth,
+    fontFamily: Fonts.sansMedium,
+    fontSize: 14,
+    minHeight: 44,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
   },
   thread: {
     alignItems: "center",

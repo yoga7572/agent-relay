@@ -24,6 +24,7 @@ import {
   clearThreadGoal,
   commitPushWorkspace,
   createThread,
+  forkThread,
   getThreadGoal,
   getCodexRelayServerUrl,
   getRateLimits,
@@ -37,6 +38,7 @@ import {
   listThreads,
   listWorkspaceDirectories,
   removeQueuedThreadInput,
+  renameThread,
   steerQueuedThreadInput,
   submitThreadInput,
   updateThreadGoal,
@@ -182,6 +184,23 @@ export async function archiveThreadServerState(queryClient: QueryClient, threadI
   const response = await archiveThread(threadId);
   setThreadsState(queryClient, response.threads, response.source);
   removeThreadDetailState(queryClient, response.archivedThreadId);
+  return response;
+}
+
+export async function forkThreadServerState(queryClient: QueryClient, threadId: string) {
+  const response = await forkThread(threadId);
+  setThreadDetailState(queryClient, response.thread, response.messages);
+  upsertThreadState(queryClient, response.thread);
+  return response;
+}
+
+export async function renameThreadServerState(
+  queryClient: QueryClient,
+  threadId: string,
+  name: string,
+) {
+  const response = await renameThread(threadId, { name });
+  upsertThreadState(queryClient, response.thread);
   return response;
 }
 

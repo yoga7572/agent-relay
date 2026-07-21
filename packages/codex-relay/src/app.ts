@@ -4,7 +4,9 @@ import {
   CheckoutWorkspaceBranchRequestSchema,
   CommitPushWorkspaceRequestSchema,
   CreateThreadRequestSchema,
+  CreateThreadResponseSchema,
   EncryptedPayloadSchema,
+  ForkThreadRequestSchema,
   ImageAttachmentUploadResponseSchema,
   InterruptThreadRunResponseSchema,
   ListModelsResponseSchema,
@@ -20,6 +22,7 @@ import {
   RateLimitsResponseSchema,
   KnownReasoningEffortSchema,
   ReasoningEffortSchema,
+  RenameThreadRequestSchema,
   ResolveApprovalRequestSchema,
   ResolveApprovalResponseSchema,
   RunThreadRequestSchema,
@@ -37,6 +40,7 @@ import {
   ThreadGoalStatusSchema,
   ThreadMessageDetailFieldSchema,
   ThreadMessageDetailResponseSchema,
+  ThreadMutationResponseSchema,
   ThreadSummarySchema,
   UpdateThreadGoalRequestSchema,
   UpdateWorkspaceFileContentRequestSchema,
@@ -2210,6 +2214,140 @@ export function createApp(options: AppOptions = {}) {
     });
 
     return secureJson(c, options.pairing, secureSessionsByTokenHash, response);
+  });
+
+  app.patch("/v1/threads/:threadId", async (c) => {
+    const threadId = c.req.param("threadId");
+    const parsed = await parseRequestJson(
+      c,
+      options.pairing,
+      secureSessionsByTokenHash,
+      RenameThreadRequestSchema,
+    );
+    if (!parsed.success) {
+      return secureJson(
+        c,
+        options.pairing,
+        secureSessionsByTokenHash,
+        validationError(parsed.error),
+        400,
+      );
+    }
+    const knownThread = await ensureKnownThread({
+      appServer,
+      messagesByThreadId,
+      threadId,
+      threads,
+    });
+    if (!knownThread) {
+      return secureJson(
+        c,
+        options.pairing,
+        secureSessionsByTokenHash,
+        apiError("not_found", `Thread ${threadId} is not known to this server.`),
+        404,
+      );
+    }
+    if (!appServer || parsePrefixedThreadId(threadId)) {
+      return secureJson(
+        c,
+        options.pairing,
+        secureSessionsByTokenHash,
+        apiError("unsupported", "Thread rename requires a Codex app-server thread."),
+        409,
+      );
+    }
+
+    try {
+      await appServer.setThreadName({ name: parsed.data.name, threadId });
+      const thread = updateThread(threads, messagesByThreadId, threadId, {
+        title: parsed.data.name,
+      });
+      return secureJson(
+        c,
+        options.pairing,
+        secureSessionsByTokenHash,
+        ThreadMutationResponseSchema.parse({ thread }),
+      );
+    } catch (error) {
+      return secureJson(
+        c,
+        options.pairing,
+        secureSessionsByTokenHash,
+        apiError("rename_unavailable", errorMessage(error)),
+        502,
+      );
+    }
+  });
+
+  app.post("/v1/threads/:threadId/fork", async (c) => {
+    const threadId = c.req.param("threadId");
+    const parsed = await parseRequestJson(
+      c,
+      options.pairing,
+      secureSessionsByTokenHash,
+      ForkThreadRequestSchema,
+    );
+    if (!parsed.success) {
+      return secureJson(
+        c,
+        options.pairing,
+        secureSessionsByTokenHash,
+        validationError(parsed.error),
+        400,
+      );
+    }
+    const knownThread = await ensureKnownThread({
+      appServer,
+      messagesByThreadId,
+      threadId,
+      threads,
+    });
+    if (!knownThread) {
+      return secureJson(
+        c,
+        options.pairing,
+        secureSessionsByTokenHash,
+        apiError("not_found", `Thread ${threadId} is not known to this server.`),
+        404,
+      );
+    }
+    if (!appServer || parsePrefixedThreadId(threadId)) {
+      return secureJson(
+        c,
+        options.pairing,
+        secureSessionsByTokenHash,
+        apiError("unsupported", "Thread fork requires a Codex app-server thread."),
+        409,
+      );
+    }
+
+    try {
+      const forkedThread = await appServer.forkThread({
+        lastTurnId: parsed.data.lastTurnId ?? null,
+        threadId,
+      });
+      const thread = rememberAppServerThread(threads, forkedThread);
+      const messages = mapAppServerMessages(forkedThread);
+      messagesByThreadId.set(thread.id, messages);
+      return secureJson(
+        c,
+        options.pairing,
+        secureSessionsByTokenHash,
+        CreateThreadResponseSchema.parse({ messages, thread }),
+        201,
+      );
+    } catch (error) {
+      const message = errorMessage(error);
+      const status = /not found|no rollout found/i.test(message) ? 404 : 502;
+      return secureJson(
+        c,
+        options.pairing,
+        secureSessionsByTokenHash,
+        apiError(status === 404 ? "not_found" : "fork_unavailable", message),
+        status,
+      );
+    }
   });
 
   app.delete("/v1/threads/:threadId", async (c) => {
