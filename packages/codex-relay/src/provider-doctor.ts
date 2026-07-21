@@ -378,10 +378,8 @@ function doctorCodexRemote(input: {
   if (input.desktopVersion && appServerVersion && input.desktopVersion !== appServerVersion) {
     return {
       ...versions,
-      ...remoteActionRequired(
-        `Codex Desktop ${input.desktopVersion} and managed app-server ${appServerVersion} are out of sync.`,
-        "Restart the managed daemon with the Codex Desktop bundled CLI, then restart Agent Relay.",
-      ),
+      status: "unavailable",
+      message: `Codex Desktop ${input.desktopVersion} and managed app-server ${appServerVersion} are out of sync. Agent Relay remains usable through its missed-event polling fallback; official Remote Control must wait for Codex to publish a matching standalone daemon.`,
     };
   }
 

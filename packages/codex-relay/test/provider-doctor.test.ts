@@ -156,11 +156,13 @@ describe("provider doctor", () => {
 
     expect(result.providers[0]).toMatchObject({ provider: "codex", status: "ready" });
     expect(result.codexRemote).toMatchObject({
-      status: "action_required",
+      status: "unavailable",
       desktopVersion: "0.145.0-alpha.18",
       appServerVersion: "0.144.6",
       message: expect.stringContaining("out of sync"),
     });
+    expect(result.codexRemote?.message).toContain("Agent Relay remains usable");
+    expect(result.codexRemote).not.toHaveProperty("action");
   });
 
   it("reports the Proxy realtime websocket gap without blocking Responses turns", async () => {
