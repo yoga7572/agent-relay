@@ -4,6 +4,10 @@ import {
   ArchiveThreadResponseSchema,
   CheckoutWorkspaceBranchRequestSchema,
   CommitPushWorkspaceRequestSchema,
+  CodexAppsListResponseSchema,
+  CodexPluginListResponseSchema,
+  CodexPluginMutationResponseSchema,
+  CodexPluginRequestSchema,
   CreateThreadResponseSchema,
   DeleteThreadResponseSchema,
   ForkThreadRequestSchema,
@@ -49,6 +53,10 @@ import {
   type ArchiveThreadResponse,
   type CheckoutWorkspaceBranchRequest,
   type CommitPushWorkspaceRequest,
+  type CodexAppsListResponse,
+  type CodexPluginListResponse,
+  type CodexPluginMutationResponse,
+  type CodexPluginRequest,
   type CreateThreadRequest,
   type CreateThreadResponse,
   type DeleteThreadResponse,
@@ -100,6 +108,7 @@ import { Platform } from "react-native";
 import { dfetch, dfetchStream } from "react-native-direct-fetch";
 import { fetch as nitroFetch } from "react-native-nitro-fetch";
 import EventSource from "react-native-sse";
+export type { CodexPlugin } from "codex-relay/api-schema";
 import {
   attachApprovalCode,
   clearSecureSession,
@@ -707,6 +716,50 @@ export async function listSkills(workspacePath?: string): Promise<ListSkillsResp
     request(`${skillsPath}${query}`, undefined, ListSkillsResponseSchema.parse),
     skillsRequestTimeoutMs,
   );
+}
+
+export async function listCodexPlugins(input: {
+  installed?: boolean;
+  workspacePath?: string;
+}): Promise<CodexPluginListResponse> {
+  const params = new URLSearchParams();
+  if (input.workspacePath) {
+    params.set("workspacePath", input.workspacePath);
+  }
+  if (input.installed) {
+    params.set("installed", "true");
+  }
+  const query = params.toString();
+  return request(
+    `${apiPaths.codexPlugins}${query ? `?${query}` : ""}`,
+    undefined,
+    CodexPluginListResponseSchema.parse,
+  );
+}
+
+export async function installCodexPlugin(
+  body: CodexPluginRequest,
+): Promise<CodexPluginMutationResponse> {
+  return request(
+    apiPaths.codexPluginInstall,
+    {
+      method: "POST",
+      body: encryptRequestPayload(CodexPluginRequestSchema.parse(body)),
+    },
+    CodexPluginMutationResponseSchema.parse,
+  );
+}
+
+export async function uninstallCodexPlugin(pluginId: string): Promise<CodexPluginMutationResponse> {
+  return request(
+    apiPaths.codexPluginUninstall(pluginId),
+    { method: "DELETE" },
+    CodexPluginMutationResponseSchema.parse,
+  );
+}
+
+export async function listCodexApps(): Promise<CodexAppsListResponse> {
+  return request(apiPaths.codexApps, undefined, CodexAppsListResponseSchema.parse);
 }
 
 export async function listWorkspaceFiles(

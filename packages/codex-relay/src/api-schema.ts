@@ -449,6 +449,12 @@ export const CodexAppsListResponseSchema = z
   })
   .passthrough();
 
+export type CodexPlugin = z.infer<typeof CodexPluginSchema>;
+export type CodexPluginListResponse = z.infer<typeof CodexPluginListResponseSchema>;
+export type CodexPluginRequest = z.infer<typeof CodexPluginRequestSchema>;
+export type CodexPluginMutationResponse = z.infer<typeof CodexPluginMutationResponseSchema>;
+export type CodexAppsListResponse = z.infer<typeof CodexAppsListResponseSchema>;
+
 export const WorkspaceChangesResponseSchema = z.object({
   workspacePath: z.string().min(1),
   status: z.string(),

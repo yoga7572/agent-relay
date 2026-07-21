@@ -23,13 +23,18 @@ import {
   getCodexRelayServerUrlCandidates,
   getProviderDoctor,
   getPushNotificationSettings,
+  installCodexPlugin,
+  listCodexApps,
+  listCodexPlugins,
   registerPushNotifications,
   listArchivedThreads,
   refreshSession,
   setCodexRelayServerUrl,
   signOutCodexRelaySession,
+  uninstallCodexPlugin,
   unregisterPushNotifications,
   type CodexRelayServerUrlCandidate,
+  type CodexPlugin,
 } from "@/lib/codex-relay-api";
 import { hapticSelection, hapticWarning } from "@/lib/haptics";
 import { providerLabel } from "@/lib/agent-provider";
@@ -66,6 +71,7 @@ const pushNotificationTrackColor = {
 };
 
 type PushNotificationPreference = keyof typeof defaultPushNotificationPreferences;
+type ListedCodexPlugin = CodexPlugin & { marketplacePath: string };
 
 export default function SettingsScreen() {
   const queryClient = useQueryClient();
@@ -93,6 +99,39 @@ export default function SettingsScreen() {
     queryFn: listArchivedThreads,
     enabled: connection === "connected",
     staleTime: 30_000,
+  });
+  const codexPluginsQuery = useQuery({
+    queryKey: ["codex-plugins", statusQuery.data?.workspacePath],
+    queryFn: () => listCodexPlugins({ workspacePath: statusQuery.data?.workspacePath }),
+    enabled: connection === "connected" && hasPairedSession,
+    staleTime: 30_000,
+  });
+  const codexAppsQuery = useQuery({
+    queryKey: ["codex-apps"],
+    queryFn: listCodexApps,
+    enabled: connection === "connected" && hasPairedSession,
+    staleTime: 30_000,
+  });
+  const codexPluginMutation = useMutation({
+    mutationFn: async (plugin: ListedCodexPlugin) =>
+      plugin.installed
+        ? uninstallCodexPlugin(plugin.id)
+        : installCodexPlugin({
+            marketplacePath: plugin.marketplacePath,
+            pluginName: plugin.name,
+          }),
+    onSuccess: async (response) => {
+      hapticSelection();
+      await codexPluginsQuery.refetch();
+      Alert.alert("Codex extensions", response.message);
+    },
+    onError: (caught) => {
+      hapticWarning();
+      Alert.alert(
+        "Extension update failed",
+        caught instanceof Error ? caught.message : "The Codex app-server rejected this request.",
+      );
+    },
   });
   const restoreThreadMutation = useMutation({
     mutationFn: (threadId: string) => unarchiveThreadServerState(queryClient, threadId),
@@ -162,6 +201,12 @@ export default function SettingsScreen() {
           : []),
       ]
     : undefined;
+  const codexPlugins = (codexPluginsQuery.data?.marketplaces ?? [])
+    .flatMap((marketplace) =>
+      marketplace.plugins.map((plugin) => ({ ...plugin, marketplacePath: marketplace.path })),
+    )
+    .sort((left, right) => Number(Boolean(right.installed)) - Number(Boolean(left.installed)));
+  const visibleCodexPlugins = codexPlugins.slice(0, 12);
   const isAppUpdatePending =
     appUpdate.status === "downloading" ||
     appUpdate.status === "ready" ||
@@ -506,6 +551,80 @@ export default function SettingsScreen() {
               )}
             </Animated.View>
           </Animated.View>
+
+          {hasPairedSession ? (
+            <Animated.View layout={settingsLayoutTransition} style={styles.section}>
+              <View style={styles.doctorSectionHeader}>
+                <ThemedText type="small" themeColor="textSecondary" style={styles.sectionLabel}>
+                  Codex Extensions
+                </ThemedText>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Refresh Codex extensions"
+                  disabled={codexPluginsQuery.isFetching}
+                  onPress={() => {
+                    void codexPluginsQuery.refetch();
+                    void codexAppsQuery.refetch();
+                  }}
+                  style={({ pressed }) => pressed && styles.pressed}
+                >
+                  <ThemedText type="code" style={styles.doctorRefresh}>
+                    {codexPluginsQuery.isFetching ? "CHECKING" : "REFRESH"}
+                  </ThemedText>
+                </Pressable>
+              </View>
+              <Animated.View layout={settingsLayoutTransition} style={styles.usageCard}>
+                <View style={styles.usageRow}>
+                  <View style={styles.usageCopy}>
+                    <ThemedText type="smallBold" style={styles.usageTitle}>
+                      Connected apps
+                    </ThemedText>
+                    <ThemedText type="small" themeColor="textSecondary">
+                      {codexAppsQuery.isFetching
+                        ? "Checking Codex apps"
+                        : `${codexAppsQuery.data?.data.length ?? 0} available`}
+                    </ThemedText>
+                  </View>
+                </View>
+                {visibleCodexPlugins.map((plugin) => {
+                  const displayName = plugin.interface?.displayName ?? plugin.name;
+                  const busy =
+                    codexPluginMutation.isPending &&
+                    codexPluginMutation.variables?.id === plugin.id;
+                  return (
+                    <View key={plugin.id} style={styles.usageRow}>
+                      <View style={styles.usageCopy}>
+                        <ThemedText type="smallBold" style={styles.usageTitle}>
+                          {displayName}
+                        </ThemedText>
+                        <ThemedText type="small" themeColor="textSecondary" numberOfLines={2}>
+                          {plugin.interface?.shortDescription ?? plugin.id}
+                        </ThemedText>
+                      </View>
+                      <Pressable
+                        accessibilityRole="button"
+                        accessibilityLabel={`${plugin.installed ? "Remove" : "Install"} ${displayName}`}
+                        disabled={codexPluginMutation.isPending}
+                        onPress={() => codexPluginMutation.mutate(plugin)}
+                        style={({ pressed }) => pressed && styles.pressed}
+                      >
+                        <ThemedText type="code" style={styles.doctorRefresh}>
+                          {busy ? "WORKING" : plugin.installed ? "REMOVE" : "INSTALL"}
+                        </ThemedText>
+                      </Pressable>
+                    </View>
+                  );
+                })}
+                {!codexPluginsQuery.isFetching && visibleCodexPlugins.length === 0 ? (
+                  <View style={styles.usageRow}>
+                    <ThemedText type="small" themeColor="textSecondary">
+                      No plugin catalog is available from this Codex runtime.
+                    </ThemedText>
+                  </View>
+                ) : null}
+              </Animated.View>
+            </Animated.View>
+          ) : null}
 
           <Animated.View layout={settingsLayoutTransition} style={styles.section}>
             <ThemedText type="small" themeColor="textSecondary" style={styles.sectionLabel}>
