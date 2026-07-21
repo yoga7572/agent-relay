@@ -99,21 +99,26 @@ ssh -N -L 8788:127.0.0.1:8788 user@remote-host
 codex resume --remote ws://127.0.0.1:8788 --all
 ```
 
-Direct non-loopback WebSockets are rejected unless a capability token of at least 32 bytes is set.
-Set the same secret on authorized clients through their environment; the server process receives
-only its SHA-256 digest on the command line:
+For a stable always-on endpoint, keep app-server on loopback, protect it with a capability token,
+and terminate TLS in your existing reverse proxy. The server process receives only the token's
+SHA-256 digest on the command line:
 
 ```sh
 # Server (store this value in your normal secret manager)
 export CODEX_RELAY_APP_SERVER_AUTH_TOKEN="$(openssl rand -hex 32)"
-export CODEX_RELAY_APP_SERVER_REMOTE=ws://0.0.0.0:8788
+export CODEX_RELAY_APP_SERVER_REMOTE=ws://127.0.0.1:8788
 npx codex-relay@latest --shared-app-server
 
-# Authorized client
+# Configure your TLS proxy so wss://codex.example.com forwards to 127.0.0.1:8788.
+# Then, on an authorized client:
 export CODEX_RELAY_APP_SERVER_AUTH_TOKEN="<same secret>"
-codex resume --remote ws://remote-host:8788 \
+codex resume --remote wss://codex.example.com \
   --remote-auth-token-env CODEX_RELAY_APP_SERVER_AUTH_TOKEN --all
 ```
+
+Never expose app-server through a non-loopback `ws://` listener, including on a tailnet. Codex CLI
+intentionally sends remote bearer tokens only over `wss://` or a local-only `ws://` connection.
+Use the SSH tunnel above for ad hoc access, or a TLS reverse proxy for a persistent endpoint.
 
 An already-running standalone TUI cannot be converted in place. Exit it and reconnect with `--remote`. Shared mode requires a recent Codex CLI with app-server and remote-resume support. It uses a Unix socket on macOS, Linux, and WSL, or a loopback WebSocket by default on Windows.
 
@@ -204,8 +209,8 @@ The relay listens on `0.0.0.0:8787` by default.
 | `CODEX_RELAY_WORKSPACE_PATH`        | Workspace path Codex should use. Defaults to the current directory. |
 | `CODEX_RELAY_AUTH_DB_PATH`          | Pairing and session database path.                                  |
 | `CODEX_RELAY_APP_SERVER_MODE`       | `socket` for shared terminal/mobile sessions; defaults to `stdio`.  |
-| `CODEX_RELAY_APP_SERVER_REMOTE`     | Shared endpoint override: `unix://` or `ws://IP:PORT`.              |
-| `CODEX_RELAY_APP_SERVER_AUTH_TOKEN` | Capability token required for a non-loopback shared WebSocket.      |
+| `CODEX_RELAY_APP_SERVER_REMOTE`     | Shared endpoint: `unix://` or loopback `ws://IP:PORT`.              |
+| `CODEX_RELAY_APP_SERVER_AUTH_TOKEN` | Optional capability token for the shared listener and clients.      |
 | `CODEX_BIN`                         | Codex CLI executable path.                                          |
 | `CODEX_HOME`                        | Codex home directory for reading local session metadata.            |
 

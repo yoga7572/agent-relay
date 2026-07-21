@@ -114,7 +114,7 @@ export function resolveCodexSharedAppServerRemoteAddress(
   if (!configuredAddress) {
     return platform === "win32" ? sharedWindowsServerUrl : "unix://";
   }
-  return validateSharedAppServerRemoteAddress(configuredAddress, env);
+  return validateSharedAppServerRemoteAddress(configuredAddress);
 }
 
 export function resolveCodexSharedAppServerConnectAddress(
@@ -125,13 +125,7 @@ export function resolveCodexSharedAppServerConnectAddress(
   if (remoteAddress === "unix://") {
     return remoteAddress;
   }
-  const url = new URL(remoteAddress);
-  if (url.hostname === "0.0.0.0") {
-    url.hostname = "127.0.0.1";
-  } else if (url.hostname === "[::]" || url.hostname === "::") {
-    url.hostname = "[::1]";
-  }
-  return url.toString().replace(/\/$/, "");
+  return new URL(remoteAddress).toString().replace(/\/$/, "");
 }
 
 export function resolveCodexSharedAppServerAuthToken(env: NodeJS.ProcessEnv = process.env) {
@@ -154,7 +148,7 @@ function shouldUseWindowsShell(command: string) {
   return extension === "" || windowsShellExtensions.has(extension);
 }
 
-function validateSharedAppServerRemoteAddress(address: string, env: NodeJS.ProcessEnv) {
+function validateSharedAppServerRemoteAddress(address: string) {
   let url: URL;
   try {
     url = new URL(address);
@@ -178,9 +172,9 @@ function validateSharedAppServerRemoteAddress(address: string, env: NodeJS.Proce
     throw new Error(`${sharedAppServerRemoteEnv} must be unix:// or ws://IP:PORT.`);
   }
   const isLoopback = url.hostname === "127.0.0.1" || url.hostname === "[::1]";
-  if (!isLoopback && !resolveCodexSharedAppServerAuthToken(env)) {
+  if (!isLoopback) {
     throw new Error(
-      `${sharedAppServerRemoteEnv} may only expose a non-loopback address when ${sharedAppServerTokenEnv} is set. Prefer loopback plus an SSH tunnel.`,
+      `${sharedAppServerRemoteEnv} only accepts a loopback WebSocket. Use an SSH tunnel or put the loopback listener behind TLS and connect clients with wss://.`,
     );
   }
   return address;
