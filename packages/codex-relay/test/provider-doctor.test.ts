@@ -1,3 +1,7 @@
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
 import { describe, expect, it, vi } from "vitest";
 
 import { apiPaths, ProviderDoctorResponseSchema } from "../src/api-schema.js";
@@ -33,6 +37,10 @@ describe("provider doctor", () => {
       expect.objectContaining({ provider: "claude", status: "ready" }),
       expect.objectContaining({ provider: "cursor", status: "ready" }),
     ]);
+    expect(result.codexRemote).toMatchObject({
+      status: "action_required",
+      action: expect.stringContaining("ChatGPT login"),
+    });
     expect(JSON.stringify(result)).not.toContain("sk-secret");
     expect(JSON.stringify(result)).not.toContain("private@example.com");
   });
@@ -110,6 +118,61 @@ describe("provider doctor", () => {
     });
   });
 
+  it("flags Desktop and managed app-server version drift", async () => {
+    const runCommand = healthyCommandRunner({
+      "/desktop/codex --version": "codex-cli 0.145.0-alpha.18",
+      "codex app-server daemon version": JSON.stringify({
+        status: "running",
+        appServerVersion: "0.144.6",
+      }),
+    });
+
+    const result = await runProviderDoctor({
+      env: {
+        CODEX_DESKTOP_BIN: "/desktop/codex",
+        CODEX_HOME: codexHome(true),
+        CODEX_RELAY_APP_SERVER_MODE: "daemon",
+      },
+      runCommand,
+    });
+
+    expect(result.providers[0]).toMatchObject({ provider: "codex", status: "ready" });
+    expect(result.codexRemote).toMatchObject({
+      status: "action_required",
+      desktopVersion: "0.145.0-alpha.18",
+      appServerVersion: "0.144.6",
+      message: expect.stringContaining("out of sync"),
+    });
+  });
+
+  it("reports disabled and enabled official Codex Remote Control", async () => {
+    const runCommand = healthyCommandRunner();
+    const baseEnv = {
+      CODEX_DESKTOP_BIN: "/desktop/codex",
+      CODEX_RELAY_APP_SERVER_MODE: "daemon",
+    };
+
+    const disabled = await runProviderDoctor({
+      env: { ...baseEnv, CODEX_HOME: codexHome(false) },
+      runCommand,
+    });
+    const enabled = await runProviderDoctor({
+      env: { ...baseEnv, CODEX_HOME: codexHome(true) },
+      runCommand,
+    });
+
+    expect(disabled.codexRemote).toMatchObject({
+      status: "action_required",
+      action: "Run `codex app-server daemon enable-remote-control`.",
+    });
+    expect(enabled.codexRemote).toMatchObject({
+      status: "ready",
+      cliVersion: "0.144.6",
+      desktopVersion: "0.144.6",
+      appServerVersion: "0.144.6",
+    });
+  });
+
   it("exposes the unified report through the relay API", async () => {
     const report = ProviderDoctorResponseSchema.parse({
       ok: false,
@@ -139,4 +202,33 @@ function commandRunner(outputs: Record<string, string>) {
     stdout: outputs[`${command} ${args.join(" ")}`] ?? "",
     stderr: "",
   }));
+}
+
+function healthyCommandRunner(overrides: Record<string, string> = {}) {
+  return commandRunner({
+    "codex --version": "codex-cli 0.144.6",
+    "codex login status": "Logged in using ChatGPT",
+    "codex app-server daemon version": JSON.stringify({
+      status: "running",
+      appServerVersion: "0.144.6",
+    }),
+    "/desktop/codex --version": "codex-cli 0.144.6",
+    "claude --version": "2.1.214 (Claude Code)",
+    "claude auth status --json": JSON.stringify({ loggedIn: true }),
+    "cursor-agent --version": "2026.07.09-a3815c0",
+    "cursor-agent status": "Logged in",
+    ...overrides,
+  });
+}
+
+function codexHome(remoteControlEnabled: boolean) {
+  const path = mkdtempSync(join(tmpdir(), "agent-relay-doctor-"));
+  const daemonPath = join(path, "app-server-daemon");
+  mkdirSync(daemonPath);
+  writeFileSync(
+    join(daemonPath, "settings.json"),
+    JSON.stringify({ remoteControlEnabled }),
+    "utf8",
+  );
+  return path;
 }

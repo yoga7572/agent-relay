@@ -146,6 +146,18 @@ function printProviderDoctor(report: ProviderDoctorResponse) {
       console.log(`  Fix: ${provider.action}`);
     }
   }
+  if (report.codexRemote) {
+    const marker =
+      report.codexRemote.status === "ready"
+        ? "ok"
+        : report.codexRemote.status === "action_required"
+          ? "action"
+          : "missing";
+    console.log(`[${marker}] codex-remote: ${report.codexRemote.message}`);
+    if (report.codexRemote.action) {
+      console.log(`  Fix: ${report.codexRemote.action}`);
+    }
+  }
 }
 
 function enableCodexDesktopIntegration() {

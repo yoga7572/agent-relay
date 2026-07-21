@@ -109,6 +109,25 @@ export default function SettingsScreen() {
   const [pushNotificationsUpdating, setPushNotificationsUpdating] = useState(false);
   const pushNotificationsSupported = supportsPushNotifications();
   const rateLimitRows = visibleRateLimitRows(rateLimitsQuery.data?.buckets ?? []);
+  const providerDoctorRows = providerDoctorQuery.data
+    ? [
+        ...providerDoctorQuery.data.providers.map((provider) => ({
+          ...provider,
+          key: provider.provider,
+          label: providerLabel(provider.provider),
+        })),
+        ...(providerDoctorQuery.data.codexRemote
+          ? [
+              {
+                ...providerDoctorQuery.data.codexRemote,
+                key: "codex-remote",
+                label: "Codex Remote",
+                version: providerDoctorQuery.data.codexRemote.appServerVersion,
+              },
+            ]
+          : []),
+      ]
+    : undefined;
   const isAppUpdatePending =
     appUpdate.status === "downloading" ||
     appUpdate.status === "ready" ||
@@ -562,11 +581,11 @@ export default function SettingsScreen() {
                 </Pressable>
               </View>
               <Animated.View layout={settingsLayoutTransition} style={styles.usageCard}>
-                {providerDoctorQuery.data?.providers.map((provider, index, providers) => {
+                {providerDoctorRows?.map((provider, index, providers) => {
                   const statusColor = providerDoctorStatusColor(provider.status);
                   return (
                     <Animated.View
-                      key={provider.provider}
+                      key={provider.key}
                       entering={settingsEnterTransition}
                       exiting={settingsExitTransition}
                       layout={settingsLayoutTransition}
@@ -578,7 +597,7 @@ export default function SettingsScreen() {
                       <View style={styles.usageHeader}>
                         <View style={styles.usageCopy}>
                           <ThemedText type="smallBold" style={styles.usageTitle}>
-                            {providerLabel(provider.provider)}
+                            {provider.label}
                             {provider.version ? ` · ${provider.version}` : null}
                           </ThemedText>
                           <ThemedText

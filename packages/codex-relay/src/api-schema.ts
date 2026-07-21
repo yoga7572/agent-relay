@@ -315,10 +315,20 @@ export const ProviderDoctorCheckSchema = z.object({
   action: z.string().min(1).optional(),
 });
 
+export const CodexRemoteDoctorCheckSchema = z.object({
+  status: ProviderDoctorStatusSchema,
+  cliVersion: z.string().min(1).optional(),
+  desktopVersion: z.string().min(1).optional(),
+  appServerVersion: z.string().min(1).optional(),
+  message: z.string().min(1),
+  action: z.string().min(1).optional(),
+});
+
 export const ProviderDoctorResponseSchema = z.object({
   ok: z.boolean(),
   checkedAt: IsoDateTimeSchema,
   providers: z.array(ProviderDoctorCheckSchema).length(AgentProviderNameSchema.options.length),
+  codexRemote: CodexRemoteDoctorCheckSchema.optional(),
 });
 
 export const ActiveTurnOriginSchema = z.enum(["relay", "external"]);
@@ -818,6 +828,7 @@ export type PendingInputRequestQuestion = z.infer<typeof PendingInputRequestQues
 export type PendingInputRequestOption = z.infer<typeof PendingInputRequestOptionSchema>;
 export type AgentProviderName = z.infer<typeof AgentProviderNameSchema>;
 export type ProviderDoctorCheck = z.infer<typeof ProviderDoctorCheckSchema>;
+export type CodexRemoteDoctorCheck = z.infer<typeof CodexRemoteDoctorCheckSchema>;
 export type ProviderDoctorResponse = z.infer<typeof ProviderDoctorResponseSchema>;
 export type ChatMessage = z.infer<typeof ChatMessageSchema>;
 export type ThreadSummary = z.infer<typeof ThreadSummarySchema>;
@@ -1534,6 +1545,18 @@ export function createOpenApiDocument() {
             action: { type: "string" },
           },
         },
+        CodexRemoteDoctorCheck: {
+          type: "object",
+          required: ["status", "message"],
+          properties: {
+            status: { type: "string", enum: ProviderDoctorStatusSchema.options },
+            cliVersion: { type: "string" },
+            desktopVersion: { type: "string" },
+            appServerVersion: { type: "string" },
+            message: { type: "string" },
+            action: { type: "string" },
+          },
+        },
         ProviderDoctorResponse: {
           type: "object",
           required: ["ok", "checkedAt", "providers"],
@@ -1546,6 +1569,7 @@ export function createOpenApiDocument() {
               maxItems: AgentProviderNameSchema.options.length,
               items: { $ref: "#/components/schemas/ProviderDoctorCheck" },
             },
+            codexRemote: { $ref: "#/components/schemas/CodexRemoteDoctorCheck" },
           },
         },
         VersionResponse: {

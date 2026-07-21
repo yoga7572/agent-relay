@@ -1,15 +1,20 @@
 import { execFile } from "node:child_process";
+import { existsSync, readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import { promisify } from "node:util";
 
 import {
   ProviderDoctorResponseSchema,
   type AgentProviderName,
+  type CodexRemoteDoctorCheck,
   type ProviderDoctorCheck,
   type ProviderDoctorResponse,
 } from "./api-schema.js";
 import { resolveCodexAppServerMode } from "./codex-binary.js";
 
 const execFileAsync = promisify(execFile);
+const macosDesktopCodex = "/Applications/ChatGPT.app/Contents/Resources/codex";
 
 export type ProviderDoctorCommandResult = {
   stderr: string;
@@ -36,69 +41,115 @@ export async function runProviderDoctor(
   const env = options.env ?? process.env;
   const runCommand =
     options.runCommand ?? ((command, args) => defaultRunCommand(command, args, env));
-  const providers = await Promise.all([
+  const [codex, claude, cursor] = await Promise.all([
     doctorCodex(env, runCommand),
     doctorClaude(env, runCommand),
     doctorCursor(env, runCommand),
   ]);
+  const providers = [codex.provider, claude, cursor];
 
   return ProviderDoctorResponseSchema.parse({
     ok: providers.every((provider) => provider.status === "ready"),
     checkedAt: new Date().toISOString(),
     providers,
+    codexRemote: codex.remote,
   });
 }
 
 async function doctorCodex(
   env: NodeJS.ProcessEnv,
   runCommand: ProviderDoctorCommandRunner,
-): Promise<ProviderDoctorCheck> {
+): Promise<{ provider: ProviderDoctorCheck; remote: CodexRemoteDoctorCheck }> {
   const binary = env.CODEX_BIN?.trim() || "codex";
   const version = await probeCommand(runCommand, binary, ["--version"]);
   if (!version.ok) {
-    return unavailable("codex", "Codex CLI is not available.", "Install Codex or set CODEX_BIN.");
+    const provider = unavailable(
+      "codex",
+      "Codex CLI is not available.",
+      "Install Codex or set CODEX_BIN.",
+    );
+    return {
+      provider,
+      remote: remoteUnavailable("Codex CLI is unavailable.", provider.action),
+    };
   }
 
   const auth = await probeCommand(runCommand, binary, ["login", "status"]);
   if (!auth.ok || /not logged in|login required|authentication required/i.test(auth.output)) {
-    return actionRequired(
+    const provider = actionRequired(
       "codex",
       firstLine(version.output),
       "Codex CLI is not authenticated.",
       "Run `codex login` on this computer.",
     );
+    return {
+      provider,
+      remote: remoteActionRequired(
+        "Official Codex Remote Control also requires ChatGPT authentication.",
+        provider.action,
+      ),
+    };
   }
 
   let mode: ReturnType<typeof resolveCodexAppServerMode>;
   try {
     mode = resolveCodexAppServerMode(env);
   } catch {
-    return actionRequired(
+    const provider = actionRequired(
       "codex",
       firstLine(version.output),
       "Codex app-server mode is invalid.",
       'Set CODEX_RELAY_APP_SERVER_MODE to "stdio", "socket", or "daemon".',
     );
+    return {
+      provider,
+      remote: remoteUnavailable("Codex app-server mode is invalid.", provider.action),
+    };
   }
 
   const daemon = await probeCommand(runCommand, binary, ["app-server", "daemon", "version"]);
+  const desktopVersion = await probeDesktopCodexVersion(env, runCommand);
   if (daemon.ok && managedDaemonRunning(daemon.output)) {
-    return ready(
+    const provider = ready(
       "codex",
       firstLine(version.output),
       `Authenticated; managed app-server ${managedDaemonVersion(daemon.output) ?? "running"}.`,
     );
+    return {
+      provider,
+      remote: doctorCodexRemote({
+        authOutput: auth.output,
+        cliVersion: versionNumber(version.output),
+        daemonOutput: daemon.output,
+        desktopVersion,
+        env,
+      }),
+    };
   }
   if (mode === "daemon") {
-    return actionRequired(
+    const provider = actionRequired(
       "codex",
       firstLine(version.output),
       "Codex managed app-server is not running.",
       "Run `codex app-server daemon start`.",
     );
+    return {
+      provider,
+      remote: remoteUnavailable("Codex managed app-server is not running.", provider.action),
+    };
   }
 
-  return ready("codex", firstLine(version.output), `Authenticated; app-server mode is ${mode}.`);
+  return {
+    provider: ready(
+      "codex",
+      firstLine(version.output),
+      `Authenticated; app-server mode is ${mode}.`,
+    ),
+    remote: remoteActionRequired(
+      "Official Codex Remote Control requires managed daemon mode.",
+      "Start Agent Relay with `--codex-desktop`, then enable Remote Control.",
+    ),
+  };
 }
 
 async function doctorClaude(
@@ -213,6 +264,87 @@ function managedDaemonVersion(output: string) {
   }
 }
 
+async function probeDesktopCodexVersion(
+  env: NodeJS.ProcessEnv,
+  runCommand: ProviderDoctorCommandRunner,
+) {
+  const configuredBinary = env.CODEX_DESKTOP_BIN?.trim();
+  const binary = configuredBinary || macosDesktopCodex;
+  if (!configuredBinary && !existsSync(binary)) {
+    return undefined;
+  }
+  const probe = await probeCommand(runCommand, binary, ["--version"]);
+  return probe.ok ? versionNumber(probe.output) : undefined;
+}
+
+function doctorCodexRemote(input: {
+  authOutput: string;
+  cliVersion: string | undefined;
+  daemonOutput: string;
+  desktopVersion: string | undefined;
+  env: NodeJS.ProcessEnv;
+}): CodexRemoteDoctorCheck {
+  const appServerVersion = managedDaemonVersion(input.daemonOutput);
+  const versions = {
+    cliVersion: input.cliVersion,
+    desktopVersion: input.desktopVersion,
+    appServerVersion,
+  };
+
+  if (/using an API key/i.test(input.authOutput)) {
+    return {
+      ...versions,
+      ...remoteActionRequired(
+        "Agent Relay is ready, but official Codex Remote Control requires ChatGPT authentication; API key auth is not supported.",
+        "Run `codex logout`, then `codex login` and choose ChatGPT login. Agent Relay over Tailscale or SSH remains available without this change.",
+      ),
+    };
+  }
+
+  if (input.desktopVersion && appServerVersion && input.desktopVersion !== appServerVersion) {
+    return {
+      ...versions,
+      ...remoteActionRequired(
+        `Codex Desktop ${input.desktopVersion} and managed app-server ${appServerVersion} are out of sync.`,
+        "Restart the managed daemon with the Codex Desktop bundled CLI, then restart Agent Relay.",
+      ),
+    };
+  }
+
+  if (!remoteControlEnabled(input.env)) {
+    return {
+      ...versions,
+      ...remoteActionRequired(
+        "Official Codex Remote Control is disabled for the managed app-server.",
+        "Run `codex app-server daemon enable-remote-control`.",
+      ),
+    };
+  }
+
+  return {
+    ...versions,
+    status: "ready",
+    message: "Managed app-server and official Codex Remote Control are ready.",
+  };
+}
+
+function remoteControlEnabled(env: NodeJS.ProcessEnv) {
+  const codexHome = env.CODEX_HOME?.trim() || join(homedir(), ".codex");
+  const settingsPath = join(codexHome, "app-server-daemon", "settings.json");
+  try {
+    const parsed = JSON.parse(readFileSync(settingsPath, "utf8")) as {
+      remoteControlEnabled?: unknown;
+    };
+    return parsed.remoteControlEnabled === true;
+  } catch {
+    return false;
+  }
+}
+
+function versionNumber(output: string) {
+  return output.match(/\b\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?\b/u)?.[0];
+}
+
 function firstLine(value: string) {
   return value
     .split(/\r?\n/u)
@@ -243,4 +375,12 @@ function unavailable(
   action: string,
 ): ProviderDoctorCheck {
   return { provider, status: "unavailable", message, action };
+}
+
+function remoteActionRequired(message: string, action: string | undefined): CodexRemoteDoctorCheck {
+  return { status: "action_required", message, action };
+}
+
+function remoteUnavailable(message: string, action: string | undefined): CodexRemoteDoctorCheck {
+  return { status: "unavailable", message, action };
 }
