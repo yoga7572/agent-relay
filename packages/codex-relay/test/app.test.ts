@@ -3950,7 +3950,6 @@ describe("Agent Relay server routes", () => {
     const streamResponse = await app.request("/v1/threads/app-thread-runtime/runs/stream", {
       method: "POST",
       body: JSON.stringify({
-        approvalPolicy: "never",
         model: "gpt-5.5",
         prompt: "Use selected runtime",
         reasoningEffort: "high",
@@ -3966,7 +3965,7 @@ describe("Agent Relay server routes", () => {
     expect(streamResponse.status).toBe(200);
     expect(startTurn).toHaveBeenCalledWith(
       expect.objectContaining({
-        approvalPolicy: "never",
+        approvalPolicy: "untrusted",
         effort: "high",
         model: "gpt-5.5",
         sandboxPolicy: { type: "dangerFullAccess" },
@@ -3974,7 +3973,7 @@ describe("Agent Relay server routes", () => {
     );
     expect(listBody.threads[0]).toMatchObject({
       id: "app-thread-runtime",
-      approvalPolicy: "never",
+      approvalPolicy: "on-failure",
       model: "gpt-5.5",
       reasoningEffort: "high",
       runtimeMode: "auto",

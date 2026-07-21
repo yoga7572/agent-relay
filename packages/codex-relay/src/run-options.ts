@@ -159,8 +159,10 @@ export function resolveAppServerRuntime(
 ) {
   const runtime = resolveRuntimeOptions(options?.runtimeMode) ?? {};
   const sandbox = options?.sandboxMode ?? runtime.sandboxMode ?? "workspace-write";
+  const approvalPolicy = options?.approvalPolicy ?? runtime.approvalPolicy ?? "on-request";
   return {
-    approvalPolicy: options?.approvalPolicy ?? runtime.approvalPolicy ?? "on-request",
+    // New app-server versions renamed the legacy on-failure policy to untrusted.
+    approvalPolicy: approvalPolicy === "on-failure" ? "untrusted" : approvalPolicy,
     sandbox,
     sandboxPolicy: sandboxPolicyForMode(sandbox, workspacePath),
   };
