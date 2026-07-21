@@ -5,5 +5,5 @@ export function concurrentTurnMessage(thread: ThreadSummary | undefined) {
     return undefined;
   }
 
-  return "Another client is running this thread. Review its live output before steering or queueing another message.";
+  return "Another client is running this thread. Live output is mirrored here and new input is queued. A separately launched Codex App window may need to reopen the task to see phone turns.";
 }

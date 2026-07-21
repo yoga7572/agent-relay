@@ -21,7 +21,11 @@ function thread(
 
 describe("concurrent turn presence", () => {
   it("warns for an active turn owned by another client", () => {
-    expect(concurrentTurnMessage(thread("running", "external"))).toContain("Another client");
+    const message = concurrentTurnMessage(thread("running", "external"));
+
+    expect(message).toContain("Live output is mirrored here");
+    expect(message).toContain("new input is queued");
+    expect(message).toContain("Codex App window may need to reopen");
   });
 
   it("does not warn for this relay or a terminal thread", () => {
