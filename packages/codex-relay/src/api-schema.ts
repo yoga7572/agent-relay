@@ -321,6 +321,8 @@ export const ProviderDoctorResponseSchema = z.object({
   providers: z.array(ProviderDoctorCheckSchema).length(AgentProviderNameSchema.options.length),
 });
 
+export const ActiveTurnOriginSchema = z.enum(["relay", "external"]);
+
 export const ThreadSummarySchema = z.object({
   id: z.string().min(1),
   provider: AgentProviderNameSchema.optional(),
@@ -328,6 +330,7 @@ export const ThreadSummarySchema = z.object({
   createdAt: IsoDateTimeSchema,
   updatedAt: IsoDateTimeSchema,
   state: ThreadStateSchema,
+  activeTurnOrigin: ActiveTurnOriginSchema.optional(),
   model: z.string().optional(),
   serviceTier: z.string().optional(),
   runtimeMode: RuntimeModeSchema.optional(),
@@ -1431,6 +1434,7 @@ export function createOpenApiDocument() {
             createdAt: { type: "string", format: "date-time" },
             updatedAt: { type: "string", format: "date-time" },
             state: { $ref: "#/components/schemas/ThreadState" },
+            activeTurnOrigin: { type: "string", enum: ActiveTurnOriginSchema.options },
             messageCount: { type: "integer", minimum: 0 },
             model: { type: "string" },
             serviceTier: { type: "string" },

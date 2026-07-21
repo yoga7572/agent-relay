@@ -2125,6 +2125,7 @@ describe("Agent Relay server routes", () => {
 
     expect(response.status).toBe(200);
     expect(body.thread).toMatchObject({
+      activeTurnOrigin: "external",
       id: "app-thread-in-progress-turn",
       state: "running",
     });

@@ -364,6 +364,7 @@ export async function runPromptStreamed(input: {
     });
     let threadSummary = updateThread(input.threads, input.messagesByThreadId, activeThreadId, {
       state: "running",
+      activeTurnOrigin: "relay",
       lastPrompt: displayPrompt,
       lastError: undefined,
       title: maybeReplaceDefaultTitle(input.threads.get(activeThreadId)?.title, displayPrompt),
@@ -1065,6 +1066,7 @@ export async function runAppServerPromptStreamed(input: {
   });
   let threadSummary = updateThread(input.threads, input.messagesByThreadId, activeThreadId, {
     state: "running",
+    activeTurnOrigin: "relay",
     lastPrompt: displayPrompt,
     lastError: undefined,
     title: maybeReplaceDefaultTitle(input.threads.get(activeThreadId)?.title, displayPrompt),

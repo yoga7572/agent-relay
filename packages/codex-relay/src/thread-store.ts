@@ -338,9 +338,14 @@ export function updateThread(
 
   const messages = messagesByThreadId.get(threadId) ?? [];
   const lastMessage = [...messages].reverse().find((message) => message.role !== "status");
+  const activeTurnOrigin =
+    update.state && update.state !== "running"
+      ? undefined
+      : (update.activeTurnOrigin ?? existing.activeTurnOrigin);
   const next = ThreadSummarySchema.parse({
     ...existing,
     ...update,
+    activeTurnOrigin,
     messageCount: messages.length,
     lastMessagePreview: lastMessage?.content
       ? preview(lastMessage.content)
@@ -375,6 +380,10 @@ export function rememberAppServerThread(
   const mappedThread = mapAppServerThread(thread, existingThread?.messageCount);
   const threadWithLocalRuntime = ThreadSummarySchema.parse({
     ...mappedThread,
+    activeTurnOrigin:
+      mappedThread.state === "running"
+        ? (existingThread?.activeTurnOrigin ?? "external")
+        : undefined,
     goal: existingThread?.goal ?? mappedThread.goal,
     ...runtimeMetadataFromOptions(existingThread ?? {}),
     model: existingThread?.model ?? mappedThread.model,

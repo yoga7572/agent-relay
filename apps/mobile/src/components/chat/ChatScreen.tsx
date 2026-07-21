@@ -108,6 +108,7 @@ import {
   updateRuntimePreferencesServerState,
 } from "@/lib/server-state";
 import { recordSuccessfulAiConversationForReviewPrompt } from "@/lib/store-review-prompt";
+import { concurrentTurnMessage } from "@/lib/thread-presence";
 import { completeThreadRunSession, handleThreadRunStreamEvent } from "@/lib/thread-run-stream";
 import { readCachedWorkspaceRuntimePreferences } from "@/lib/workspace-runtime-preferences-cache";
 import {
@@ -557,6 +558,7 @@ export function ChatScreen({ initialPairingUrl }: ChatScreenProps = {}) {
   );
   const pendingInputRequest = activeThreadDetailQuery.data?.pendingInputRequests?.[0];
   const isRunning = activeThread?.state === "running";
+  const concurrentTurnWarning = concurrentTurnMessage(activeThread);
   const [webPreviewTargetsByThreadId, setWebPreviewTargetsByThreadId] = useState<
     Record<string, WebPreviewTarget | undefined>
   >({});
@@ -2348,6 +2350,16 @@ export function ChatScreen({ initialPairingUrl }: ChatScreenProps = {}) {
             onRefresh={refresh}
             onScanConnect={openScanner}
           />
+          {concurrentTurnWarning ? (
+            <View accessibilityRole="alert" style={styles.concurrentTurnBanner}>
+              <ThemedText type="smallBold" style={styles.concurrentTurnTitle}>
+                Active in another client
+              </ThemedText>
+              <ThemedText type="small" themeColor="textSecondary">
+                {concurrentTurnWarning}
+              </ThemedText>
+            </View>
+          ) : null}
         </Animated.View>
       }
       composerDisabled={connection === "offline"}
@@ -3038,6 +3050,20 @@ const styles = StyleSheet.create({
   },
   bannerStack: {
     flexShrink: 0,
+    gap: Spacing.one,
+  },
+  concurrentTurnBanner: {
+    backgroundColor: "rgba(214, 153, 64, 0.1)",
+    borderColor: "rgba(214, 153, 64, 0.38)",
+    borderRadius: 8,
+    borderWidth: 1,
+    gap: Spacing.one,
+    marginHorizontal: Spacing.three,
+    paddingHorizontal: Spacing.three,
+    paddingVertical: Spacing.two,
+  },
+  concurrentTurnTitle: {
+    color: "#E7B665",
   },
   scannerScreen: {
     backgroundColor: Colors.dark.background,

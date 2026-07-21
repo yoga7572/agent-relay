@@ -563,7 +563,7 @@ export function createApp(options: AppOptions = {}) {
     // record keeps its own lifecycle so app-run bookkeeping stays untouched.
     const responseThread =
       persisted.state !== "running" && provider.isThreadActive?.(parsedId.nativeId)
-        ? { ...persisted, state: "running" as const }
+        ? { ...persisted, state: "running" as const, activeTurnOrigin: "external" as const }
         : persisted;
     return { thread: responseThread, messages };
   };
@@ -628,6 +628,7 @@ export function createApp(options: AppOptions = {}) {
       });
       let threadSummary = updateThread(threads, messagesByThreadId, activeThreadId, {
         state: "running",
+        activeTurnOrigin: "relay",
         lastPrompt: displayPrompt,
         lastError: undefined,
         model: input.model,
