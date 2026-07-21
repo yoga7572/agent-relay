@@ -5533,6 +5533,92 @@ describe("Agent Relay server routes", () => {
     expect(await streamResponse.text()).toContain("thread.state.changed");
   });
 
+  it("steers a queued prompt into an active turn owned by another client", async () => {
+    const workspacePath = await mkdtemp(join(tmpdir(), "codex-relay-workspace-"));
+    const now = Date.now() / 1000;
+    const appThread = {
+      id: "app-thread-external-steer",
+      createdAt: now,
+      cwd: workspacePath,
+      modelProvider: "gpt-5.5",
+      name: "External turn",
+      preview: "External turn",
+      source: "app",
+      status: { type: "active" },
+      turns: [
+        {
+          id: "turn-owned-by-desktop",
+          items: [],
+          status: "running",
+          startedAt: now,
+          completedAt: null,
+        },
+      ],
+      updatedAt: now,
+    };
+    const steerTurn = vi.fn<(params: unknown) => Promise<void>>();
+    steerTurn.mockRejectedValueOnce(new Error("active turn temporarily cannot accept steering"));
+    steerTurn.mockResolvedValue(undefined);
+    const readThread = vi.fn<() => Promise<unknown>>(async () => appThread);
+    const appServer = {
+      onNotification() {
+        return () => undefined;
+      },
+      onRequest() {
+        return () => undefined;
+      },
+      readThread,
+      startThread: vi.fn<() => Promise<unknown>>(async () => appThread),
+      steerTurn,
+    };
+    const app = createApp({
+      appServer: appServer as never,
+      codex: createMockCodex(),
+      workspacePath,
+    });
+
+    await app.request("/v1/threads", {
+      method: "POST",
+      body: JSON.stringify({ title: "External turn" }),
+      headers: { "content-type": "application/json" },
+    });
+    const queuedResponse = await app.request("/v1/threads/app-thread-external-steer/input", {
+      method: "POST",
+      body: JSON.stringify({ prompt: "Apply this correction now" }),
+      headers: { "content-type": "application/json" },
+    });
+    const queuedBody = await queuedResponse.json();
+    const steerPath = `/v1/threads/app-thread-external-steer/input/${queuedBody.input.id}/steer`;
+
+    const rejectedResponse = await app.request(steerPath, { method: "POST" });
+    const acceptedResponse = await app.request(steerPath, { method: "POST" });
+
+    expect(rejectedResponse.status).toBe(409);
+    await expect(rejectedResponse.json()).resolves.toMatchObject({
+      error: {
+        code: "steer_unavailable",
+        message: expect.stringContaining("input remains queued"),
+      },
+    });
+    expect(acceptedResponse.status).toBe(202);
+    await expect(acceptedResponse.json()).resolves.toMatchObject({ queueLength: 0 });
+    expect(readThread).toHaveBeenCalledWith("app-thread-external-steer", {
+      includeTurns: true,
+    });
+    expect(steerTurn).toHaveBeenLastCalledWith({
+      clientUserMessageId: queuedBody.input.id,
+      expectedTurnId: "turn-owned-by-desktop",
+      input: [
+        {
+          type: "text",
+          text: "Apply this correction now",
+          text_elements: [],
+        },
+      ],
+      threadId: "app-thread-external-steer",
+    });
+  });
+
   it("validates empty responses independently for each queued app-server turn", async () => {
     const workspacePath = await mkdtemp(join(tmpdir(), "codex-relay-workspace-"));
     const notificationHandlers = new Set<(notification: unknown) => void>();

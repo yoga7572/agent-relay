@@ -288,7 +288,6 @@ import {
   resolveAppServerRequest,
   runPromptBuffered,
   runPromptStreamed,
-  startAppServerTurn,
   streamRunningAppServerThread,
   type PendingApproval,
   type QueuedThreadInput,
@@ -3147,7 +3146,9 @@ export function createApp(options: AppOptions = {}) {
         409,
       );
     }
-    const queuedInput = removeQueuedInput(queuedInputsByThreadId, threadId, inputId);
+    const queuedInput = queuedInputsByThreadId
+      .get(threadId)
+      ?.find((candidate) => candidate.id === inputId);
     if (!queuedInput) {
       return secureJson(
         c,
@@ -3158,8 +3159,47 @@ export function createApp(options: AppOptions = {}) {
       );
     }
 
+    let turnId = activeAppServerTurnIdsByThreadId.get(threadId);
+    if (!turnId && typeof appServer.readThread === "function") {
+      try {
+        turnId = latestRunningTurnId(
+          await appServer.readThread(threadId, {
+            includeTurns: true,
+          }),
+        );
+      } catch {}
+    }
+    if (!turnId) {
+      return secureJson(
+        c,
+        options.pairing,
+        secureSessionsByTokenHash,
+        apiError("no_active_turn", `Thread ${threadId} does not have an active turn to steer.`),
+        409,
+      );
+    }
+
+    try {
+      await appServer.steerTurn({
+        clientUserMessageId: queuedInput.id,
+        expectedTurnId: turnId,
+        input: appServerTurnInput(queuedInput.prompt, queuedInput.attachments, queuedInput.skills),
+        threadId,
+      });
+    } catch (error) {
+      return secureJson(
+        c,
+        options.pairing,
+        secureSessionsByTokenHash,
+        apiError(
+          "steer_unavailable",
+          `Codex could not steer the active turn; the input remains queued. ${errorMessage(error)}`,
+        ),
+        409,
+      );
+    }
+    removeQueuedInput(queuedInputsByThreadId, threadId, inputId);
     steeringThreads.add(threadId);
-    await startAppServerTurn(appServer, threadId, queuedInput);
     const thread = updateThread(threads, messagesByThreadId, threadId, {
       state: "running",
       lastPrompt: promptWithAttachmentReferences(queuedInput.prompt, queuedInput.attachments),

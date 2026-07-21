@@ -37,6 +37,7 @@ const SENT_REQUEST_METHODS = [
   "thread/start",
   "turn/interrupt",
   "turn/start",
+  "turn/steer",
 ] as const;
 
 /** Notifications and server requests the relay's stream pipeline consumes. */

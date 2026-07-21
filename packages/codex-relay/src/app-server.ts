@@ -245,6 +245,13 @@ export type AppServerTurnInterruptParams = {
   turnId: string;
 };
 
+export type AppServerTurnSteerParams = {
+  clientUserMessageId?: string | null;
+  expectedTurnId: string;
+  input: AppServerUserInput[];
+  threadId: string;
+};
+
 export type AppServerThreadArchiveParams = {
   threadId: string;
 };
@@ -337,6 +344,10 @@ export class CodexAppServerClient {
 
   async interruptTurn(params: AppServerTurnInterruptParams) {
     await this.request("turn/interrupt", params);
+  }
+
+  async steerTurn(params: AppServerTurnSteerParams) {
+    await this.request("turn/steer", params);
   }
 
   async archiveThread(params: AppServerThreadArchiveParams) {
