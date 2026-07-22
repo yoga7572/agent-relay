@@ -9,6 +9,8 @@ import {
   CodexPluginMutationResponseSchema,
   CodexPluginRequestSchema,
   CreateThreadResponseSchema,
+  CreateWorkspaceWorktreeRequestSchema,
+  CreateWorkspaceWorktreeResponseSchema,
   DeleteThreadResponseSchema,
   ForkThreadRequestSchema,
   InterruptThreadRunResponseSchema,
@@ -19,6 +21,7 @@ import {
   ListThreadsResponseSchema,
   ListWorkspaceFilesResponseSchema,
   ListWorkspaceDirectoriesResponseSchema,
+  ListWorkspaceWorktreesResponseSchema,
   PairResponseSchema,
   ProviderDoctorResponseSchema,
   PushNotificationSettingsResponseSchema,
@@ -59,6 +62,8 @@ import {
   type CodexPluginRequest,
   type CreateThreadRequest,
   type CreateThreadResponse,
+  type CreateWorkspaceWorktreeRequest,
+  type CreateWorkspaceWorktreeResponse,
   type DeleteThreadResponse,
   type ForkThreadRequest,
   type ImageAttachmentUploadResponse,
@@ -68,6 +73,7 @@ import {
   type ListThreadsResponse,
   type ListWorkspaceFilesResponse,
   type ListWorkspaceDirectoriesResponse,
+  type ListWorkspaceWorktreesResponse,
   type ProviderDoctorResponse,
   type PushNotificationSettingsResponse,
   type QueuedThreadInputActionResponse,
@@ -119,6 +125,7 @@ import {
 } from "./secure-transport";
 import { createClientUserMessageId } from "./client-user-message-id";
 import { startPairingTrialIfNeeded } from "./pairing-trial";
+import { workspaceWorktreesRequestPath } from "./workspace-worktree-request";
 import {
   parseThreadPresenceResponse,
   type ThreadPresenceHeartbeatRequest,
@@ -891,6 +898,29 @@ export async function commitPushWorkspace(
       body: encryptRequestPayload(CommitPushWorkspaceRequestSchema.parse(body)),
     },
     WorkspaceGitActionResponseSchema.parse,
+  );
+}
+
+export async function listWorkspaceWorktrees(
+  input?: WorkspaceSelectionRequest,
+): Promise<ListWorkspaceWorktreesResponse> {
+  return request(
+    workspaceWorktreesRequestPath(input?.workspacePath, apiPaths.workspaceWorktrees),
+    undefined,
+    ListWorkspaceWorktreesResponseSchema.parse,
+  );
+}
+
+export async function createWorkspaceWorktree(
+  body: CreateWorkspaceWorktreeRequest,
+): Promise<CreateWorkspaceWorktreeResponse> {
+  return request(
+    apiPaths.workspaceWorktrees,
+    {
+      method: "POST",
+      body: encryptRequestPayload(CreateWorkspaceWorktreeRequestSchema.parse(body)),
+    },
+    CreateWorkspaceWorktreeResponseSchema.parse,
   );
 }
 

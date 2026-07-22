@@ -26,6 +26,7 @@ import { Colors, Fonts, Spacing } from "@/constants/theme";
 import { hapticSelection } from "@/lib/haptics";
 
 import { HighlightedCodeBlock } from "../MessageBubble";
+import { GitWorktreePanel } from "./GitWorktreePanel";
 
 type PendingAction = "checkout" | "commit-push" | "pr" | null;
 type PublishConfirmation = "commit-push" | "pr" | null;
@@ -39,6 +40,7 @@ export const GitWorkspacePreviewTab = memo(function GitWorkspacePreviewTab({
   isLoadingChanges,
   workspaceChanges,
   workspaceChangesError,
+  workspacePath,
   onCheckoutBranch,
   onCommitPush,
   onCreatePullRequest,
@@ -48,6 +50,7 @@ export const GitWorkspacePreviewTab = memo(function GitWorkspacePreviewTab({
   isLoadingChanges: boolean;
   workspaceChanges?: WorkspaceChangesResponse;
   workspaceChangesError?: string;
+  workspacePath?: string;
   onCheckoutBranch: (branch: string) => Promise<void> | void;
   onCommitPush: () => Promise<void> | void;
   onCreatePullRequest: () => Promise<void> | void;
@@ -112,6 +115,10 @@ export const GitWorkspacePreviewTab = memo(function GitWorkspacePreviewTab({
         showsVerticalScrollIndicator={false}
         style={styles.contentPane}
       >
+        <GitWorktreePanel
+          isRunning={isRunning}
+          workspacePath={workspaceChanges?.workspacePath ?? workspacePath}
+        />
         {workspaceChangesError ? (
           <Animated.View
             key="changes-error"

@@ -293,6 +293,7 @@ export function WorkspacePreviewSurface({
                   isLoadingChanges={isLoadingChanges}
                   workspaceChanges={workspaceChanges}
                   workspaceChangesError={workspaceChangesError}
+                  workspacePath={workspacePath}
                   onCheckoutBranch={onCheckoutBranch}
                   onCommitPush={onCommitPush}
                   onCreatePullRequest={onCreatePullRequest}
