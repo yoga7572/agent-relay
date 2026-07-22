@@ -75,15 +75,46 @@ export function appServerTurnInput(
       attachmentInputs.push({ type: "image", url: attachment.url });
     }
   }
+  const mentionInputs = appServerFileMentionsFromPrompt(prompt);
   return [
     { type: "text", text: prompt, text_elements: [] },
     ...attachmentInputs,
+    ...mentionInputs,
     ...context.skills.map((skill) => ({
       type: "skill" as const,
       name: skill.name,
       path: skill.path,
     })),
   ];
+}
+
+export function appServerFileMentionsFromPrompt(prompt: string): AppServerUserInput[] {
+  const mentions: AppServerUserInput[] = [];
+  const seenPaths = new Set<string>();
+  const linkPattern = /\[((?:\\.|[^\]\\])*)\]\(file:\/\/([^?)]*)(?:\?[^)]*)?\)/g;
+  let match: RegExpExecArray | null;
+  while ((match = linkPattern.exec(prompt))) {
+    const path = decodePromptLinkValue(match[2] ?? "").trim();
+    if (!path || seenPaths.has(path)) {
+      continue;
+    }
+    seenPaths.add(path);
+    const label = (match[1] ?? "").replace(/\\(.)/g, "$1").trim();
+    mentions.push({
+      type: "mention",
+      name: label || path.split("/").pop() || path,
+      path,
+    });
+  }
+  return mentions;
+}
+
+function decodePromptLinkValue(value: string) {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
 }
 
 export function promptForCollaborationMode(
