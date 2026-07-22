@@ -62,6 +62,11 @@ import {
 import { hapticMediumImpact, hapticSelection, hapticWarning } from "@/lib/haptics";
 import { formatRateLimitRemaining, visibleRateLimitRows } from "@/lib/rate-limits";
 import {
+  formatThreadGoalUsage,
+  threadGoalStatusLabel,
+  validateThreadGoalDraft,
+} from "@/lib/thread-goal";
+import {
   chatStore$,
   composerThreadKey,
   removeComposerAttachment,
@@ -298,7 +303,7 @@ export const ChatComposer = memo(function ChatComposer({
   onSend: () => void;
   onSteerQueuedPrompt?: (item: QueuedComposerPrompt) => void;
   onClearGoal?: () => void;
-  onSaveGoal?: (objective: string) => void;
+  onSaveGoal?: (objective: string, tokenBudget: number | null) => void;
   onToggleGoalPause?: () => void;
   rateLimitBuckets: RateLimitBucket[];
   sendDisabled?: boolean;
@@ -1536,7 +1541,7 @@ const ComposerTopAccessoryPanel = memo(function ComposerTopAccessoryPanel({
   goalEditorRequestKey?: number;
   onHeightChange?: (height: number) => void;
   onClearGoal?: () => void;
-  onSaveGoal?: (objective: string) => void;
+  onSaveGoal?: (objective: string, tokenBudget: number | null) => void;
   onToggleGoalPause?: () => void;
   onRemoveQueuedPrompt?: (item: QueuedComposerPrompt) => void;
   onRestoreQueuedPrompt?: (item: QueuedComposerPrompt) => void;
@@ -1547,16 +1552,24 @@ const ComposerTopAccessoryPanel = memo(function ComposerTopAccessoryPanel({
 }) {
   const [isEditingGoal, setEditingGoal] = useState(false);
   const [goalDraft, setGoalDraft] = useState(goal?.objective ?? "");
+  const [goalTokenBudgetDraft, setGoalTokenBudgetDraft] = useState(
+    goal?.tokenBudget?.toString() ?? "",
+  );
   const handledGoalEditorRequestKeyRef = useRef(0);
-  const trimmedGoalDraft = goalDraft.trim();
-  const canSaveGoalDraft = Boolean(trimmedGoalDraft && trimmedGoalDraft !== goal?.objective);
+  const goalDraftValidation = validateThreadGoalDraft(goal, goalDraft, goalTokenBudgetDraft);
+  const canSaveGoalDraft = goalDraftValidation.valid && goalDraftValidation.changed;
+  const goalTokenBudgetError =
+    !goalDraftValidation.valid && goalDraftValidation.field === "tokenBudget"
+      ? goalDraftValidation.message
+      : undefined;
   const canToggleGoalPause = goal ? isGoalPauseToggleVisible(goal.status) : false;
 
   useEffect(() => {
     if (!isEditingGoal) {
       setGoalDraft(goal?.objective ?? "");
+      setGoalTokenBudgetDraft(goal?.tokenBudget?.toString() ?? "");
     }
-  }, [goal?.objective, isEditingGoal]);
+  }, [goal?.objective, goal?.tokenBudget, isEditingGoal]);
 
   useEffect(() => {
     if (!goalEditorRequestKey || handledGoalEditorRequestKeyRef.current === goalEditorRequestKey) {
@@ -1564,8 +1577,9 @@ const ComposerTopAccessoryPanel = memo(function ComposerTopAccessoryPanel({
     }
     handledGoalEditorRequestKeyRef.current = goalEditorRequestKey;
     setGoalDraft(goal?.objective ?? "");
+    setGoalTokenBudgetDraft(goal?.tokenBudget?.toString() ?? "");
     setEditingGoal(true);
-  }, [goal?.objective, goalEditorRequestKey]);
+  }, [goal?.objective, goal?.tokenBudget, goalEditorRequestKey]);
 
   useEffect(() => {
     if (!goal && queuedPrompts.length === 0) {
@@ -1582,17 +1596,21 @@ const ComposerTopAccessoryPanel = memo(function ComposerTopAccessoryPanel({
   }
 
   function saveGoalDraft() {
-    if (!trimmedGoalDraft || trimmedGoalDraft === goal?.objective) {
+    if (!goalDraftValidation.valid) {
+      return;
+    }
+    if (!goalDraftValidation.changed) {
       closeGoalEditor();
       return;
     }
-    onSaveGoal?.(trimmedGoalDraft);
+    onSaveGoal?.(goalDraftValidation.objective, goalDraftValidation.tokenBudget);
     setEditingGoal(false);
   }
 
   function closeGoalEditor() {
     setEditingGoal(false);
     setGoalDraft(goal?.objective ?? "");
+    setGoalTokenBudgetDraft(goal?.tokenBudget?.toString() ?? "");
   }
 
   return (
@@ -1709,11 +1727,14 @@ const ComposerTopAccessoryPanel = memo(function ComposerTopAccessoryPanel({
                     Goal
                   </Text>
                   <Text numberOfLines={1} style={[styles.goalMeta, { color: textSecondaryColor }]}>
-                    {goalStatusMeta(goal)}
+                    {threadGoalStatusLabel(goal.status)}
                   </Text>
                 </View>
                 <Text numberOfLines={1} style={[styles.goalObjective, { color: textColor }]}>
                   {goal.objective}
+                </Text>
+                <Text numberOfLines={1} style={[styles.goalUsage, { color: textSecondaryColor }]}>
+                  {formatThreadGoalUsage(goal)}
                 </Text>
               </View>
             </View>
@@ -1725,6 +1746,7 @@ const ComposerTopAccessoryPanel = memo(function ComposerTopAccessoryPanel({
                 onPress={() => {
                   hapticSelection();
                   setGoalDraft(goal.objective);
+                  setGoalTokenBudgetDraft(goal.tokenBudget?.toString() ?? "");
                   setEditingGoal(true);
                 }}
                 style={styles.queueIconButton}
@@ -1808,6 +1830,33 @@ const ComposerTopAccessoryPanel = memo(function ComposerTopAccessoryPanel({
             textAlignVertical="top"
             value={goalDraft}
           />
+          <View style={styles.goalTokenBudgetField}>
+            <Text style={[styles.goalTokenBudgetLabel, { color: textSecondaryColor }]}>
+              Token budget
+            </Text>
+            <AppBottomSheetTextInput
+              accessibilityLabel="Goal token budget"
+              cursorColor={textColor}
+              keyboardType="number-pad"
+              onChangeText={setGoalTokenBudgetDraft}
+              placeholder="Optional"
+              placeholderTextColor={textSecondaryColor}
+              selectionColor="rgba(124, 199, 255, 0.28)"
+              style={[
+                styles.goalTokenBudgetInput,
+                {
+                  borderColor: goalTokenBudgetError
+                    ? "rgba(255, 128, 128, 0.72)"
+                    : "rgba(255, 255, 255, 0.14)",
+                  color: textColor,
+                },
+              ]}
+              value={goalTokenBudgetDraft}
+            />
+            <Text style={[styles.goalTokenBudgetHint, { color: textSecondaryColor }]}>
+              {goalTokenBudgetError ?? "Leave empty for no token limit."}
+            </Text>
+          </View>
           <View style={styles.goalEditSheetActions}>
             <Pressable
               accessibilityRole="button"
@@ -2932,39 +2981,6 @@ function markdownToPlainText(markdown: string) {
     .replace(/\\([\\[\]])/g, "$1");
 }
 
-function formatGoalElapsed(totalSeconds: number) {
-  const days = Math.floor(totalSeconds / 86_400);
-  const hours = Math.floor((totalSeconds % 86_400) / 3_600);
-  const minutes = Math.floor((totalSeconds % 3_600) / 60);
-  const seconds = totalSeconds % 60;
-  const parts = [
-    days > 0 ? `${days}d` : undefined,
-    hours > 0 || days > 0 ? `${hours}h` : undefined,
-    minutes > 0 || hours > 0 || days > 0 ? `${minutes}m` : undefined,
-    `${seconds}s`,
-  ];
-  return parts.filter(Boolean).join(" ");
-}
-
-function goalStatusMeta(goal: ThreadGoal) {
-  switch (goal.status) {
-    case "active":
-      return formatGoalElapsed(goal.timeUsedSeconds);
-    case "paused":
-      return "Paused";
-    case "complete":
-      return `Complete ${formatGoalElapsed(goal.timeUsedSeconds)}`;
-    case "blocked":
-      return "Blocked";
-    case "usageLimited":
-      return "Usage limited";
-    case "budgetLimited":
-      return "Budget limited";
-    default:
-      return assertNever(goal.status);
-  }
-}
-
 function goalStatusIconName(status: ThreadGoal["status"]): AppIconName {
   switch (status) {
     case "active":
@@ -3175,7 +3191,7 @@ const styles = StyleSheet.create({
     alignItems: "center",
     flexDirection: "row",
     gap: 10,
-    minHeight: 44,
+    minHeight: 58,
   },
   goalPromptGroup: {
     alignItems: "center",
@@ -3221,6 +3237,12 @@ const styles = StyleSheet.create({
     includeFontPadding: false,
     lineHeight: 16,
   },
+  goalUsage: {
+    fontFamily: Fonts.mono,
+    fontSize: 10,
+    includeFontPadding: false,
+    lineHeight: 13,
+  },
   goalActions: {
     alignItems: "center",
     flexDirection: "row",
@@ -3245,6 +3267,27 @@ const styles = StyleSheet.create({
     lineHeight: 21,
     paddingHorizontal: 12,
     paddingVertical: 10,
+  },
+  goalTokenBudgetField: {
+    gap: 6,
+  },
+  goalTokenBudgetLabel: {
+    fontFamily: Fonts.sansSemiBold,
+    fontSize: 12,
+    lineHeight: 16,
+  },
+  goalTokenBudgetInput: {
+    borderRadius: 12,
+    borderWidth: 1,
+    fontFamily: Fonts.mono,
+    fontSize: 15,
+    height: 46,
+    paddingHorizontal: 12,
+  },
+  goalTokenBudgetHint: {
+    fontFamily: Fonts.sansMedium,
+    fontSize: 11,
+    lineHeight: 15,
   },
   goalEditSheetActions: {
     alignItems: "center",

@@ -329,10 +329,16 @@ export function ChatScreen({ initialPairingUrl }: ChatScreenProps = {}) {
     },
   });
   const updateThreadGoalMutation = useMutation({
-    mutationFn: (input: { objective?: string; status?: "active" | "paused"; threadId: string }) =>
+    mutationFn: (input: {
+      objective?: string;
+      status?: "active" | "paused";
+      threadId: string;
+      tokenBudget?: number | null;
+    }) =>
       updateThreadGoalServerState(queryClient, input.threadId, {
         objective: input.objective,
         status: input.status,
+        tokenBudget: input.tokenBudget,
       }),
     onSuccess: (_response, input) => {
       void queryClient
@@ -2226,11 +2232,11 @@ export function ChatScreen({ initialPairingUrl }: ChatScreenProps = {}) {
     hapticWarning();
   }
 
-  function saveThreadGoalObjective(objective: string) {
+  function saveThreadGoalObjective(objective: string, tokenBudget: number | null) {
     if (!activeThreadId) {
       return;
     }
-    updateThreadGoalMutation.mutate({ threadId: activeThreadId, objective });
+    updateThreadGoalMutation.mutate({ threadId: activeThreadId, objective, tokenBudget });
     hapticSelection();
   }
 

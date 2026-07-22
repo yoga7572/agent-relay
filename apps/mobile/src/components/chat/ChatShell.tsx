@@ -106,7 +106,7 @@ export function ChatShell({
   onSend: () => void;
   onSteerQueuedPrompt?: (item: QueuedComposerPrompt) => void;
   onClearGoal?: () => void;
-  onSaveGoal?: (objective: string) => void;
+  onSaveGoal?: (objective: string, tokenBudget: number | null) => void;
   onToggleGoalPause?: () => void;
   queuedPrompts: QueuedComposerPrompt[];
   rateLimitBuckets: RateLimitBucket[];
