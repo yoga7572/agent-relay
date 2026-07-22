@@ -28,6 +28,16 @@ export function sendSse(
   if (secureSession) {
     void secureSession.persist().catch(() => undefined);
   }
+  if (parsed.seq !== undefined) {
+    if (!enqueueSseChunk(controller, encoder.encode(`id: ${parsed.seq}\n`))) {
+      relayDebugLog("thread.stream.sse.enqueue_failed", {
+        eventType: parsed.type,
+        stage: "id",
+        threadId,
+      });
+      return;
+    }
+  }
   if (!enqueueSseChunk(controller, encoder.encode(`event: ${parsed.type}\n`))) {
     relayDebugLog("thread.stream.sse.enqueue_failed", {
       eventType: parsed.type,

@@ -77,6 +77,7 @@ import {
   type ArchiveThreadResponse,
   type ChatMessage,
   type CreateThreadResponse,
+  type DesktopSyncRuntimeMode,
   type ErrorResponse,
   type ImageAttachmentUploadResponse,
   type ListThreadsResponse,
@@ -99,6 +100,7 @@ import {
   type ThreadCollaborationMode,
   type ThreadGoal,
   type ThreadMessageDetailField,
+  type ThreadRuntimeOwner,
   type ThreadSummary,
   type UpdateThreadGoalRequest,
   type UpdateWorkspaceFileContentRequest,
@@ -302,6 +304,8 @@ import {
   observeAppServerPushNotifications,
   pendingInputRequestFromApproval,
   pendingInputRequestsForThread,
+  pushNotificationEventFromApprovalRequest,
+  pushNotificationEventFromTerminalNotification,
   queuedThreadInputSummary,
   removeQueuedInput,
   resolveAppServerRequest,
@@ -328,6 +332,12 @@ import {
   validateThreadWorkspacePath,
   type PairingOptions,
 } from "./request-auth.js";
+import type { RelayStateStore } from "./relay-state-store.js";
+import { RuntimeEventProjector } from "./runtime-event-projector.js";
+import {
+  attachProjectedThreadStream,
+  runProjectedAppServerPrompt,
+} from "./projected-app-server-runs.js";
 import {
   appServerAgentMessageParts,
   appServerThreadGoalFromParams,
@@ -358,6 +368,10 @@ import {
   proposedPlanContent,
   structuredStreamMessage,
 } from "./app-server-mapping.js";
+import {
+  createAppServerRuntimeEventMapper,
+  createAppServerRuntimeEventProjectionState,
+} from "./app-server-runtime-events.js";
 
 const requirePackage = createRequire(import.meta.url);
 const relayPackage = requirePackage("../package.json") as { version: string };
@@ -374,6 +388,9 @@ type AppOptions = {
   preferences?: RuntimePreferencesStore;
   providerDoctor?: () => Promise<ProviderDoctorResponse>;
   pushNotificationSender?: PushNotificationSender;
+  relayStateStore?: RelayStateStore;
+  runtimeId?: string;
+  syncRuntimeMode?: DesktopSyncRuntimeMode;
   tailscaleServeForPreviewUrl?: (input: {
     readonly url: string;
   }) => Promise<WorkspaceTailscaleServeResponse>;
@@ -406,6 +423,8 @@ export function createApp(options: AppOptions = {}) {
   const workspacePath = resolve(
     options.workspacePath ?? process.env.CODEX_RELAY_WORKSPACE_PATH ?? defaultWorkspacePath,
   );
+  const relayRuntimeId = options.runtimeId ?? `relay-private-${randomUUID()}`;
+  const relaySyncRuntimeMode = options.syncRuntimeMode ?? "relay_private";
   const threads = new Map<string, ThreadMetadata>();
   const messagesByThreadId = new Map<string, ChatMessage[]>();
   const liveThreads = new Map<string, ReturnType<CodexClient["startThread"]>>();
@@ -418,6 +437,42 @@ export function createApp(options: AppOptions = {}) {
   const steeringThreads = new Set<string>();
   const secureSessionsByTokenHash = new Map<string, SecureSession>();
   const activeStreamControllers = new Set<ReadableStreamDefaultController<Uint8Array>>();
+  const syncThread = (thread: ThreadSummary, owner: ThreadRuntimeOwner): ThreadSummary =>
+    ThreadSummarySchema.parse({
+      ...thread,
+      degradedReason:
+        relaySyncRuntimeMode === "degraded"
+          ? (thread.degradedReason ?? "Desktop sync runtime is unavailable.")
+          : undefined,
+      liveSyncStatus:
+        relaySyncRuntimeMode === "degraded"
+          ? "degraded"
+          : owner === "desktop"
+            ? "read_only"
+            : "live",
+      runtimeId: relayRuntimeId,
+      runtimeOwner: owner,
+      syncRuntimeMode:
+        owner === "desktop" && relaySyncRuntimeMode !== "shared_live"
+          ? "desktop_private"
+          : owner === "relay" && relaySyncRuntimeMode !== "shared_live"
+            ? "relay_private"
+            : relaySyncRuntimeMode,
+    });
+  const resolveSyncedThread = async (thread: ThreadSummary, inferredOwner: ThreadRuntimeOwner) => {
+    const storedOwner = await options.relayStateStore?.getThreadRuntimeOwner(thread.id);
+    const owner = storedOwner?.owner ?? inferredOwner;
+    if (!storedOwner && options.relayStateStore) {
+      await options.relayStateStore.upsertThreadRuntimeOwner({
+        owner,
+        runtimeId: relayRuntimeId,
+        threadId: thread.id,
+      });
+    }
+    const synced = syncThread(thread, owner);
+    threads.set(thread.id, synced);
+    return synced;
+  };
   const threadOptions = { workingDirectory: workspacePath };
   const pushNotificationDispatcher = options.pairing
     ? createPushNotificationDispatcher({
@@ -425,7 +480,67 @@ export function createApp(options: AppOptions = {}) {
         sessions: options.pairing.sessions,
       })
     : undefined;
-  if (appServer && pushNotificationDispatcher) {
+  const projectionState =
+    appServer && options.relayStateStore
+      ? createAppServerRuntimeEventProjectionState({
+          activeTurnIdsByThreadId: activeAppServerTurnIdsByThreadId,
+          appServer,
+          messagesByThreadId,
+          pendingApprovals,
+          rejectUnsupportedRequests: relaySyncRuntimeMode === "relay_private",
+          runtimeId: relayRuntimeId,
+          threads,
+        })
+      : undefined;
+  const appServerEventMapper = projectionState
+    ? createAppServerRuntimeEventMapper(projectionState)
+    : undefined;
+  const dispatchProjectedPush = (
+    event: PushNotificationEvent | undefined,
+    projectedCount: number,
+  ) => {
+    if (!event || projectedCount === 0 || !pushNotificationDispatcher) {
+      return;
+    }
+    void pushNotificationDispatcher.dispatch(event).catch((error) => {
+      relayDebugLog("push_notification.dispatch_failed", {
+        error: errorMessage(error),
+        intent: event.intent,
+        threadId: event.threadId,
+        turnId: event.turnId,
+      });
+    });
+  };
+  const runtimeEventProjector = options.relayStateStore
+    ? new RuntimeEventProjector({
+        appServer: appServer ?? undefined,
+        onError(error) {
+          relayDebugLog("runtime_event.project_failed", { error: errorMessage(error) });
+        },
+        projectNotification: appServerEventMapper
+          ? (notification) => {
+              const projected = appServerEventMapper.projectNotification(notification);
+              dispatchProjectedPush(
+                pushNotificationEventFromTerminalNotification(notification),
+                projected.length,
+              );
+              return projected;
+            }
+          : undefined,
+        projectRequest: appServerEventMapper
+          ? async (request) => {
+              const projected = await appServerEventMapper.projectRequest(request);
+              dispatchProjectedPush(
+                pushNotificationEventFromApprovalRequest(request),
+                projected.length,
+              );
+              return projected;
+            }
+          : undefined,
+        store: options.relayStateStore,
+      })
+    : undefined;
+  if (appServer && pushNotificationDispatcher && !runtimeEventProjector) {
     observeAppServerPushNotifications(appServer, pushNotificationDispatcher);
   }
   const scheduleAppServerHistoryLoad = (threadId: string, cachedMessages: ChatMessage[]) => {
@@ -931,6 +1046,11 @@ export function createApp(options: AppOptions = {}) {
       service: "codex-relay-server",
       packageName: "codex-relay",
       packageVersion: relayPackage.version,
+      capabilities: {
+        desktopSyncCanary: true,
+        eventReplay: true,
+        persistentQueue: true,
+      },
     });
 
     return secureJson(c, options.pairing, secureSessionsByTokenHash, response);
@@ -2499,15 +2619,22 @@ export function createApp(options: AppOptions = {}) {
   });
 
   app.get(apiPaths.threads, async (c) => {
-    const providerThreads = await listExternalProviderThreads();
+    const providerThreads = await Promise.all(
+      (await listExternalProviderThreads()).map((thread) => resolveSyncedThread(thread, "relay")),
+    );
     if (appServer) {
       try {
         const appServerThreads = await appServer.listThreads();
+        const syncedAppServerThreads = await Promise.all(
+          appServerThreads.map((thread) =>
+            resolveSyncedThread(
+              rememberAppServerThread(threads, thread),
+              relaySyncRuntimeMode === "shared_live" ? "shared" : "desktop",
+            ),
+          ),
+        );
         const response: ListThreadsResponse = ListThreadsResponseSchema.parse({
-          threads: [
-            ...appServerThreads.map((thread) => rememberAppServerThread(threads, thread)),
-            ...providerThreads,
-          ],
+          threads: [...syncedAppServerThreads, ...providerThreads],
           source: "app-server",
         });
         return secureJson(c, options.pairing, secureSessionsByTokenHash, response);
@@ -2518,7 +2645,21 @@ export function createApp(options: AppOptions = {}) {
 
     const response: ListThreadsResponse = ListThreadsResponseSchema.parse({
       threads: [
-        ...sortedThreads(threads).filter((thread) => !parsePrefixedThreadId(thread.id)),
+        ...(await Promise.all(
+          sortedThreads(threads)
+            .filter((thread) => !parsePrefixedThreadId(thread.id))
+            .map((thread) =>
+              resolveSyncedThread(
+                thread,
+                thread.runtimeOwner ??
+                  (appServer
+                    ? relaySyncRuntimeMode === "shared_live"
+                      ? "shared"
+                      : "desktop"
+                    : "relay"),
+              ),
+            ),
+        )),
         ...providerThreads,
       ],
       source: "memory",
@@ -2539,12 +2680,20 @@ export function createApp(options: AppOptions = {}) {
     }
     try {
       const archivedThreads = await appServer.listArchivedThreads();
+      const syncedArchivedThreads = await Promise.all(
+        archivedThreads.map((thread) =>
+          resolveSyncedThread(
+            mapAppServerThread(thread),
+            relaySyncRuntimeMode === "shared_live" ? "shared" : "desktop",
+          ),
+        ),
+      );
       return secureJson(
         c,
         options.pairing,
         secureSessionsByTokenHash,
         ListThreadsResponseSchema.parse({
-          threads: archivedThreads.map((thread) => mapAppServerThread(thread)),
+          threads: syncedArchivedThreads,
           source: "app-server",
         }),
       );
@@ -2926,6 +3075,9 @@ export function createApp(options: AppOptions = {}) {
 
   app.get("/v1/threads/:threadId", async (c) => {
     const threadId = c.req.param("threadId");
+    const streamCursor = options.relayStateStore
+      ? { runtimeId: options.runtimeId, snapshotSeq: await options.relayStateStore.latestSeq() }
+      : {};
     const detailStartedAt = Date.now();
     relayDebugLog("thread.detail.requested", {
       threadId,
@@ -2941,6 +3093,7 @@ export function createApp(options: AppOptions = {}) {
           404,
         );
       }
+      providerThread.thread = await resolveSyncedThread(providerThread.thread, "relay");
       relayDebugLog("thread.detail.responded", {
         durationMs: Date.now() - detailStartedAt,
         messageCount: providerThread.messages.length,
@@ -2955,6 +3108,7 @@ export function createApp(options: AppOptions = {}) {
           thread: providerThread.thread,
           messages: providerThread.messages,
           pendingInputRequests: pendingInputRequestsForThread(pendingApprovals, threadId),
+          ...streamCursor,
         }),
       );
     }
@@ -3015,10 +3169,15 @@ export function createApp(options: AppOptions = {}) {
           scheduleAppServerHistoryLoad(threadId, cachedMessages);
         }
 
+        responseThread = await resolveSyncedThread(
+          responseThread,
+          relaySyncRuntimeMode === "shared_live" ? "shared" : "desktop",
+        );
         const response = threadDetailResponse({
           thread: responseThread,
           messages,
           pendingInputRequests: pendingInputRequestsForThread(pendingApprovals, threadId),
+          ...streamCursor,
         });
         relayDebugLog("thread.detail.responded", {
           durationMs: Date.now() - detailStartedAt,
@@ -3062,12 +3221,18 @@ export function createApp(options: AppOptions = {}) {
         rolloutHistory.messageCountLowerBound,
       );
       responseThread = withRolloutActiveTurn(responseThread, rolloutHistory.activeTurnStartedAt);
+      responseThread = await resolveSyncedThread(
+        responseThread,
+        responseThread.runtimeOwner ??
+          (relaySyncRuntimeMode === "shared_live" ? "shared" : "desktop"),
+      );
       threads.set(threadId, responseThread);
       messagesByThreadId.set(threadId, messages);
       const response = threadDetailResponse({
         thread: responseThread,
         messages,
         pendingInputRequests: pendingInputRequestsForThread(pendingApprovals, threadId),
+        ...streamCursor,
       });
       relayDebugLog("thread.detail.responded", {
         durationMs: Date.now() - detailStartedAt,
@@ -3080,7 +3245,18 @@ export function createApp(options: AppOptions = {}) {
       return secureJson(c, options.pairing, secureSessionsByTokenHash, response);
     }
 
-    const thread = threads.get(threadId);
+    const rawThread = threads.get(threadId);
+    const thread = rawThread
+      ? await resolveSyncedThread(
+          rawThread,
+          rawThread.runtimeOwner ??
+            (parsePrefixedThreadId(threadId)
+              ? "relay"
+              : relaySyncRuntimeMode === "shared_live"
+                ? "shared"
+                : "desktop"),
+        )
+      : undefined;
     if (!thread) {
       return secureJson(
         c,
@@ -3099,6 +3275,7 @@ export function createApp(options: AppOptions = {}) {
         thread,
         messages: messagesByThreadId.get(threadId) ?? [],
         pendingInputRequests: pendingInputRequestsForThread(pendingApprovals, threadId),
+        ...streamCursor,
       }),
     );
   });
@@ -3490,18 +3667,23 @@ export function createApp(options: AppOptions = {}) {
       }
       const now = new Date().toISOString();
       const pendingThreadId = prefixedThreadId(provider.name, `pending-${randomUUID()}`);
-      const metadata = ThreadSummarySchema.parse({
-        id: pendingThreadId,
-        provider: provider.name,
-        title:
-          parsed.data.title ?? titleFromPrompt(parsed.data.prompt) ?? `New ${provider.name} thread`,
-        createdAt: now,
-        updatedAt: now,
-        state: "idle",
-        cwd: selectedWorkspacePath.path,
-        model: parsed.data.model,
-        messageCount: 0,
-      });
+      const metadata = await resolveSyncedThread(
+        ThreadSummarySchema.parse({
+          id: pendingThreadId,
+          provider: provider.name,
+          title:
+            parsed.data.title ??
+            titleFromPrompt(parsed.data.prompt) ??
+            `New ${provider.name} thread`,
+          createdAt: now,
+          updatedAt: now,
+          state: "idle",
+          cwd: selectedWorkspacePath.path,
+          model: parsed.data.model,
+          messageCount: 0,
+        }),
+        "relay",
+      );
       threads.set(pendingThreadId, metadata);
       messagesByThreadId.set(pendingThreadId, []);
       const response: CreateThreadResponse = {
@@ -3539,6 +3721,10 @@ export function createApp(options: AppOptions = {}) {
             runOptions,
           ),
         });
+    await resolveSyncedThread(
+      threads.get(threadId)!,
+      relaySyncRuntimeMode === "shared_live" ? "shared" : "relay",
+    );
 
     const skills = runOptions.skills ?? [];
     const prompt = runOptions.prompt;
@@ -4175,12 +4361,18 @@ export function createApp(options: AppOptions = {}) {
         },
       });
     }
-    const knownThread = await ensureKnownThread({
+    let knownThread = await ensureKnownThread({
       appServer,
       threadId,
       messagesByThreadId,
       threads,
     });
+    if (knownThread) {
+      knownThread = await resolveSyncedThread(
+        knownThread,
+        knownThread.runtimeOwner ?? (relaySyncRuntimeMode === "shared_live" ? "shared" : "desktop"),
+      );
+    }
     relayDebugLog("thread.stream.requested", {
       knownState: knownThread?.state,
       path: c.req.path,
@@ -4245,7 +4437,12 @@ export function createApp(options: AppOptions = {}) {
     });
     const encoder = new TextEncoder();
     const secureSession = getSecureSessionForRequest(c, options.pairing, secureSessionsByTokenHash);
+    const originClientId = await pairedClientSessionIdForAuthorization(
+      c.req.header("authorization"),
+      options.pairing,
+    );
     let streamController: ReadableStreamDefaultController<Uint8Array> | undefined;
+    let closeProjectedClient = (): void => undefined;
     let streamSettled = false;
     const stream = new ReadableStream<Uint8Array>({
       start(controller) {
@@ -4258,6 +4455,19 @@ export function createApp(options: AppOptions = {}) {
         const stopPreviewMonitor = startWebPreviewTargetMonitor({
           bridgeUrl: c.req.url,
           send(target) {
+            if (runtimeEventProjector && appServerEventMapper) {
+              void runtimeEventProjector.publish({
+                eventId: `relay-preview:${relayRuntimeId}:${threadId}:${randomUUID()}`,
+                originClientId,
+                payload: JSON.parse(
+                  JSON.stringify({ type: "thread.preview_target.detected", threadId, target }),
+                ),
+                runtimeId: relayRuntimeId,
+                threadId,
+                type: "thread.preview_target.detected",
+              });
+              return;
+            }
             sendSse(controller, encoder, secureSession, {
               type: "thread.preview_target.detected",
               threadId,
@@ -4265,6 +4475,116 @@ export function createApp(options: AppOptions = {}) {
             });
           },
         });
+        if (runtimeEventProjector && appServerEventMapper && appServer) {
+          const sendProjectedEvent = (
+            event: StreamThreadRunEvent,
+            persisted: {
+              eventId: string;
+              originClientId?: string;
+              runtimeId: string;
+              seq: number;
+            },
+          ) => {
+            sendSse(
+              controller,
+              encoder,
+              secureSession,
+              StreamThreadRunEventSchema.parse({
+                ...event,
+                eventId: persisted.eventId,
+                originClientId: persisted.originClientId,
+                runtimeId: persisted.runtimeId,
+                seq: persisted.seq,
+              }),
+            );
+          };
+          if (!runOptions.prompt) {
+            void attachProjectedThreadStream({
+              afterSeq: parsed.data.afterSeq,
+              onError(error) {
+                relayDebugLog("thread.stream.projected_attach_failed", {
+                  error: errorMessage(error),
+                  threadId,
+                });
+              },
+              projector: runtimeEventProjector,
+              runtimeId: relayRuntimeId,
+              send: sendProjectedEvent,
+              threadId,
+            })
+              .then(async (attachment) => {
+                closeProjectedClient = attachment.close;
+                if (knownThread.state !== "running") {
+                  await runtimeEventProjector.publish({
+                    eventId: `relay-attach-state:${relayRuntimeId}:${threadId}:${randomUUID()}`,
+                    payload: JSON.parse(
+                      JSON.stringify({ type: "thread.state.changed", thread: knownThread }),
+                    ),
+                    runtimeId: relayRuntimeId,
+                    threadId,
+                    type: "thread.state.changed",
+                  });
+                  attachment.close();
+                }
+                await attachment.completion;
+              })
+              .catch((error: unknown) => {
+                sendSse(controller, encoder, secureSession, {
+                  type: "thread.error",
+                  thread: knownThread,
+                  error: apiError("event_replay_failed", errorMessage(error)).error,
+                });
+              })
+              .finally(() => {
+                streamSettled = true;
+                relayDebugLog("thread.stream.finished", { mode: "projected-attach", threadId });
+                activeStreamControllers.delete(controller);
+                stopPreviewMonitor();
+                closeSseController(controller);
+              });
+            return;
+          }
+
+          void runProjectedAppServerPrompt({
+            afterSeq: parsed.data.afterSeq,
+            appServer,
+            attachments: runOptions.attachments ?? [],
+            clientUserMessageId: parsed.data.clientUserMessageId,
+            mapper: appServerEventMapper,
+            onClientError(error) {
+              relayDebugLog("thread.stream.projected_client_failed", {
+                error: errorMessage(error),
+                threadId,
+              });
+            },
+            originClientId,
+            projector: runtimeEventProjector,
+            prompt: runOptions.prompt,
+            runOptions,
+            send: sendProjectedEvent,
+            skills: runOptions.skills ?? [],
+            threadId,
+            workspacePath: knownThread.cwd ?? workspacePath,
+          })
+            .then(async (run) => {
+              closeProjectedClient = run.detachClient;
+              await run.completion;
+            })
+            .catch((error: unknown) => {
+              relayDebugLog("thread.stream.projected_run_failed", {
+                error: errorMessage(error),
+                threadId,
+              });
+            })
+            .finally(() => {
+              streamSettled = true;
+              relayDebugLog("thread.stream.finished", { mode: "projected-run", threadId });
+              activeStreamControllers.delete(controller);
+              stopPreviewMonitor();
+              closeSseController(controller);
+            });
+          return;
+        }
         if (!runOptions.prompt && appServer) {
           void streamRunningAppServerThread({
             appServer,
@@ -4329,6 +4649,7 @@ export function createApp(options: AppOptions = {}) {
         });
       },
       cancel(reason) {
+        closeProjectedClient();
         if (streamController) {
           activeStreamControllers.delete(streamController);
         }

@@ -165,6 +165,29 @@ type PairingQrPayload = {
   serverUrls: string[];
 };
 
+export type ThreadStreamSnapshotMetadata = {
+  runtimeId?: string;
+  snapshotSeq?: number;
+};
+
+export type ThreadStreamEventMetadata = {
+  eventId?: string;
+  runtimeId?: string;
+  seq?: number;
+};
+
+export type ThreadDetailWithStreamCursor = ThreadDetailResponse & ThreadStreamSnapshotMetadata;
+
+type StreamThreadRunRequestWithCursor = StreamThreadRunRequest & {
+  afterSeq?: number;
+};
+
+type ThreadRunStreamHandlers = {
+  onEvent: (event: StreamThreadRunEvent, metadata?: ThreadStreamEventMetadata) => void;
+  onError: (error: Error) => void;
+  onClose?: () => void;
+};
+
 export {
   fallbackCodexRelayServerUrl,
   getCodexRelayServerUrl,
@@ -1084,8 +1107,18 @@ export async function getRateLimits(): Promise<RateLimitsResponse> {
   return request(apiPaths.rateLimits, undefined, RateLimitsResponseSchema.parse);
 }
 
-export async function getThread(threadId: string): Promise<ThreadDetailResponse> {
-  return request(apiPaths.thread(threadId), undefined, ThreadDetailResponseSchema.parse);
+export async function getThread(threadId: string): Promise<ThreadDetailWithStreamCursor> {
+  return request(apiPaths.thread(threadId), undefined, parseThreadDetailWithStreamCursor);
+}
+
+function parseThreadDetailWithStreamCursor(payload: unknown): ThreadDetailWithStreamCursor {
+  const detail = ThreadDetailResponseSchema.parse(payload);
+  const metadata = streamCursorMetadata(payload);
+  return {
+    ...detail,
+    ...(metadata.runtimeId ? { runtimeId: metadata.runtimeId } : {}),
+    ...(metadata.snapshotSeq !== undefined ? { snapshotSeq: metadata.snapshotSeq } : {}),
+  };
 }
 
 export async function getThreadMessageDetail(
@@ -1151,12 +1184,8 @@ export async function createThread(body: CreateThreadRequest): Promise<CreateThr
 
 export function streamThreadRun(
   threadId: string,
-  body: StreamThreadRunRequest,
-  handlers: {
-    onEvent: (event: StreamThreadRunEvent) => void;
-    onError: (error: Error) => void;
-    onClose?: () => void;
-  },
+  body: StreamThreadRunRequestWithCursor,
+  handlers: ThreadRunStreamHandlers,
 ) {
   const requestUrl = `${getCodexRelayServerUrl()}${apiPaths.threadRunStream(threadId)}`;
   const requestBody = encryptRequestPayload(body);
@@ -1182,7 +1211,12 @@ export function streamThreadRun(
       }
 
       try {
-        handlers.onEvent(parseThreadRunStreamPayload(event.data, decryptResponsePayload));
+        let decodedPayload: unknown;
+        const streamEvent = parseThreadRunStreamPayload(event.data, (payload) => {
+          decodedPayload = decryptResponsePayload(payload);
+          return decodedPayload;
+        });
+        handlers.onEvent(streamEvent, threadStreamEventMetadata(decodedPayload, sseEventId(event)));
       } catch {
         handlers.onError(new Error("Agent Relay server returned an invalid stream event."));
       }
@@ -1205,14 +1239,25 @@ export function streamThreadRun(
 function streamThreadRunWithDirectFetch(
   requestUrl: string,
   requestBody: string,
-  handlers: {
-    onEvent: (event: StreamThreadRunEvent) => void;
-    onError: (error: Error) => void;
-    onClose?: () => void;
-  },
+  handlers: ThreadRunStreamHandlers,
 ) {
   let closed = false;
-  const dispatcher = createThreadRunSseDispatcher(handlers, decryptResponsePayload);
+  let nextEventMetadata: ThreadStreamEventMetadata | undefined;
+  const dispatcher = createThreadRunSseDispatcher(
+    {
+      onEvent(event) {
+        const metadata = nextEventMetadata;
+        nextEventMetadata = undefined;
+        handlers.onEvent(event, metadata);
+      },
+      onError: handlers.onError,
+    },
+    (payload) => {
+      const decodedPayload = decryptResponsePayload(payload);
+      nextEventMetadata = threadStreamEventMetadata(decodedPayload);
+      return decodedPayload;
+    },
+  );
 
   function close() {
     if (closed) {
@@ -1279,6 +1324,49 @@ function streamThreadRunWithDirectFetch(
   return () => {
     closed = true;
   };
+}
+
+function threadStreamEventMetadata(
+  payload: unknown,
+  fallbackEventId?: string,
+): ThreadStreamEventMetadata | undefined {
+  const metadata = streamCursorMetadata(payload);
+  const eventId = metadata.eventId ?? fallbackEventId;
+  if (!eventId && !metadata.runtimeId && metadata.seq === undefined) {
+    return undefined;
+  }
+  return {
+    ...(eventId ? { eventId } : {}),
+    ...(metadata.runtimeId ? { runtimeId: metadata.runtimeId } : {}),
+    ...(metadata.seq !== undefined ? { seq: metadata.seq } : {}),
+  };
+}
+
+function streamCursorMetadata(payload: unknown) {
+  const root = objectValue(payload);
+  const cursor = objectValue(root?.streamCursor);
+  return {
+    eventId: nonEmptyString(cursor?.eventId ?? root?.eventId),
+    runtimeId: nonEmptyString(cursor?.runtimeId ?? root?.runtimeId),
+    seq: nonNegativeSafeInteger(cursor?.seq ?? root?.seq),
+    snapshotSeq: nonNegativeSafeInteger(cursor?.snapshotSeq ?? root?.snapshotSeq),
+  };
+}
+
+function sseEventId(event: unknown) {
+  return nonEmptyString(objectValue(event)?.lastEventId);
+}
+
+function objectValue(value: unknown): Record<string, unknown> | undefined {
+  return value && typeof value === "object" ? (value as Record<string, unknown>) : undefined;
+}
+
+function nonEmptyString(value: unknown) {
+  return typeof value === "string" && value ? value : undefined;
+}
+
+function nonNegativeSafeInteger(value: unknown) {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
 }
 
 function streamRequestHeaders(options: { jsonContentType?: boolean } = {}) {

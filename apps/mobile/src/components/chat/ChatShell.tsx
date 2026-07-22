@@ -32,6 +32,7 @@ export function ChatShell({
   banner,
   composerDisabled,
   composerDisabledPlaceholder,
+  composerSendDisabled,
   composerFooter,
   composerFocusRequestKey,
   composerFocusRecoveryKey,
@@ -76,6 +77,7 @@ export function ChatShell({
   banner?: ReactNode;
   composerDisabled: boolean;
   composerDisabledPlaceholder?: string;
+  composerSendDisabled?: boolean;
   composerFooter?: ReactNode;
   composerFocusRequestKey?: number;
   composerFocusRecoveryKey?: number | string;
@@ -186,6 +188,7 @@ export function ChatShell({
                 goal={goal}
                 disabled={composerDisabled}
                 disabledPlaceholder={composerDisabledPlaceholder}
+                sendDisabled={composerSendDisabled}
                 inputEditable={composerInputEditable}
                 focusRequestKey={composerFocusRequestKey}
                 focusRecoveryKey={composerFocusRecoveryKey}

@@ -1,0 +1,974 @@
+import { createHash } from "node:crypto";
+
+import {
+  StreamThreadRunEventSchema,
+  ThreadSummarySchema,
+  type ChatMessage,
+  type StreamThreadRunEvent,
+  type ThreadSummary,
+} from "./api-schema.js";
+import type {
+  AppServerNotification,
+  AppServerRequest,
+  AppServerThreadItem,
+  AppServerTurn,
+  CodexAppServerClient,
+} from "./app-server.js";
+import {
+  appServerThreadGoalFromParams,
+  isAppServerTurnRunning,
+  isApprovalServerRequest,
+  mapAppServerThreadGoal,
+  mapAppServerThreadState,
+  planContentFromRecord,
+  planDetailsFromRecord,
+} from "./app-server-mapping.js";
+import {
+  approvalMessageFromRequest,
+  pendingInputRequestFromApproval,
+  recordParams,
+  terminalTurnState,
+  turnErrorMessage,
+  turnIdFromParams,
+  type PendingApproval,
+} from "./app-server-runs.js";
+import { apiError } from "./http-errors.js";
+import type { JsonValue } from "./relay-state-store.js";
+import type { RuntimeEventDraft } from "./runtime-event-projector.js";
+import {
+  appendMessageWithId,
+  rememberThreadGoal,
+  replaceDuplicateInitialUserMessage,
+  updateMessage,
+  updateThread,
+  upsertAppServerItemMessage,
+} from "./thread-store.js";
+import { firstString } from "./workspace-ops.js";
+
+const maxRememberedSourceEvents = 20_000;
+
+type ThreadProjectionTracking = {
+  activeTurnId?: string;
+  assistantMessageId?: string;
+  deltaOrdinalsByItemId: Map<string, number>;
+  finalizedTurnIds: Set<string>;
+  lastTurnId?: string;
+  observedInputRequest: boolean;
+  producedTurnOutput: boolean;
+};
+
+type RegisteredLocalUserMessage = {
+  canonicalItemId?: string;
+  content: string;
+  id: string;
+};
+
+export type AppServerRuntimeEventProjectionState = {
+  activeTurnIdsByThreadId: Map<string, string>;
+  appServer: CodexAppServerClient;
+  localUserMessagesByThreadId: Map<string, RegisteredLocalUserMessage>;
+  messagesByThreadId: Map<string, ChatMessage[]>;
+  pendingApprovals: Map<string, PendingApproval>;
+  rejectUnsupportedRequests: boolean;
+  rememberedSourceEventIds: Set<string>;
+  runtimeId: string;
+  threads: Map<string, ThreadSummary>;
+  trackingByThreadId: Map<string, ThreadProjectionTracking>;
+};
+
+export type CreateAppServerRuntimeEventProjectionStateOptions = {
+  activeTurnIdsByThreadId?: Map<string, string>;
+  appServer: CodexAppServerClient;
+  messagesByThreadId?: Map<string, ChatMessage[]>;
+  pendingApprovals?: Map<string, PendingApproval>;
+  rejectUnsupportedRequests?: boolean;
+  runtimeId: string;
+  threads?: Map<string, ThreadSummary>;
+};
+
+export function createAppServerRuntimeEventProjectionState(
+  options: CreateAppServerRuntimeEventProjectionStateOptions,
+): AppServerRuntimeEventProjectionState {
+  if (!options.runtimeId.trim()) {
+    throw new Error("runtimeId must not be empty.");
+  }
+  return {
+    activeTurnIdsByThreadId: options.activeTurnIdsByThreadId ?? new Map(),
+    appServer: options.appServer,
+    localUserMessagesByThreadId: new Map(),
+    messagesByThreadId: options.messagesByThreadId ?? new Map(),
+    pendingApprovals: options.pendingApprovals ?? new Map(),
+    rejectUnsupportedRequests: options.rejectUnsupportedRequests ?? false,
+    rememberedSourceEventIds: new Set(),
+    runtimeId: options.runtimeId,
+    threads: options.threads ?? new Map(),
+    trackingByThreadId: new Map(),
+  };
+}
+
+export function createAppServerRuntimeEventMapper(state: AppServerRuntimeEventProjectionState) {
+  return {
+    state,
+    projectNotification: (notification: AppServerNotification) =>
+      projectAppServerNotification(state, notification),
+    projectRequest: (request: AppServerRequest) => projectAppServerRequest(state, request),
+    projectTurnSnapshot: (threadId: string, turn: AppServerTurn) =>
+      projectTurnSnapshot(state, threadId, turn),
+    registerLocalUserMessage: (threadId: string, message: { content: string; id: string }) =>
+      registerLocalUserMessage(state, threadId, message),
+  };
+}
+
+export function registerLocalUserMessage(
+  state: AppServerRuntimeEventProjectionState,
+  threadId: string,
+  message: { content: string; id: string },
+) {
+  if (!threadId.trim() || !message.id.trim() || !message.content.trim()) {
+    throw new Error("Local user message registration requires threadId, id, and content.");
+  }
+  state.localUserMessagesByThreadId.set(threadId, message);
+}
+
+export function projectAppServerNotification(
+  state: AppServerRuntimeEventProjectionState,
+  notification: AppServerNotification,
+): RuntimeEventDraft[] {
+  const params = recordParams(notification);
+  const threadId = firstString(params, ["threadId", "conversationId"]);
+  if (!threadId) {
+    return [];
+  }
+  const tracking = threadTracking(state, threadId);
+  const turnId =
+    firstString(params, ["turnId"]) ?? turnIdFromParams(params) ?? tracking.activeTurnId;
+  const canonicalMethod = canonicalNotificationMethod(notification.method);
+  const identityParams =
+    notification.method === "item/agentMessage/delta"
+      ? deltaIdentityParams(state, params, threadId, tracking)
+      : canonicalMethod === "turn-terminal"
+        ? {
+            ...params,
+            relayTerminalError: turnErrorMessage(params),
+            relayTerminalState: terminalTurnState(notification.method, params),
+          }
+        : params;
+  const sourceEventId = buildSourceEventId(state, {
+    itemId: notificationItemId(notification.method, params),
+    method: canonicalMethod,
+    params: identityParams,
+    threadId,
+    turnId,
+  });
+  if (
+    shouldRememberNotification(notification.method) &&
+    !rememberSourceEvent(state, sourceEventId)
+  ) {
+    return [];
+  }
+
+  switch (notification.method) {
+    case "thread/status/changed":
+      return projectThreadStatus(state, params, threadId, tracking, sourceEventId);
+    case "thread/goal/updated":
+    case "thread/goal/cleared":
+      return projectThreadGoal(state, notification.method, params, threadId, sourceEventId);
+    case "turn/started":
+      return projectTurnStarted(state, threadId, turnId, tracking, sourceEventId);
+    case "item/started":
+    case "item/completed":
+      return projectThreadItem(
+        state,
+        notification.method,
+        params,
+        threadId,
+        turnId,
+        tracking,
+        sourceEventId,
+      );
+    case "item/agentMessage/delta":
+      return projectAgentMessageDelta(state, params, threadId, turnId, tracking, sourceEventId);
+    case "turn/plan/updated":
+      return projectTurnPlan(state, params, threadId, turnId, tracking, sourceEventId);
+    case "turn/aborted":
+    case "turn/cancelled":
+    case "turn/completed":
+    case "turn/failed":
+      return projectTerminalTurn(
+        state,
+        notification.method,
+        params,
+        threadId,
+        turnId,
+        tracking,
+        sourceEventId,
+      );
+    default:
+      return [];
+  }
+}
+
+export async function projectAppServerRequest(
+  state: AppServerRuntimeEventProjectionState,
+  request: AppServerRequest,
+): Promise<RuntimeEventDraft[]> {
+  if (!isApprovalServerRequest(request.method)) {
+    if (state.rejectUnsupportedRequests) {
+      await state.appServer.rejectRequest(
+        request.id,
+        -32601,
+        `${request.method} is not supported by Agent Relay mobile yet.`,
+      );
+    }
+    return [];
+  }
+
+  const approval = approvalMessageFromRequest(request);
+  // A recognized request without routing metadata may belong to another
+  // app-server client. Do not reject it from this centralized observer.
+  if (!approval) {
+    return [];
+  }
+  const tracking = threadTracking(state, approval.threadId);
+  const sourceEventId = buildSourceEventId(state, {
+    itemId: approval.approvalId,
+    method: request.method,
+    params: { requestId: request.id },
+    threadId: approval.threadId,
+    turnId: approval.turnId,
+  });
+  if (!rememberSourceEvent(state, sourceEventId)) {
+    return [];
+  }
+
+  ensureThread(state, approval.threadId, "running");
+  tracking.observedInputRequest = true;
+  if (approval.turnId) {
+    tracking.activeTurnId = approval.turnId;
+    tracking.lastTurnId = approval.turnId;
+    state.activeTurnIdsByThreadId.set(approval.threadId, approval.turnId);
+  }
+
+  if (approval.kind === "structuredUserInput") {
+    state.pendingApprovals.set(approval.approvalId, {
+      appServer: state.appServer,
+      kind: approval.kind,
+      method: request.method,
+      questions: approval.questions,
+      requestId: request.id,
+      threadId: approval.threadId,
+      turnId: approval.turnId,
+    });
+    const thread = updateThread(state.threads, state.messagesByThreadId, approval.threadId, {
+      state: "running",
+    });
+    return [
+      runtimeEventDraft(
+        state,
+        sourceEventId,
+        {
+          type: "thread.input_request.created",
+          request: pendingInputRequestFromApproval(approval, approval.threadId),
+          thread,
+        },
+        { threadId: approval.threadId, turnId: approval.turnId },
+      ),
+    ];
+  }
+
+  const message = upsertSyntheticMessage(
+    state.messagesByThreadId,
+    approval.threadId,
+    `approval-message-${request.id}`,
+    {
+      role: "status",
+      kind: "approvalRequest",
+      content: approval.content,
+      details: approval.details,
+      state: "completed",
+      turnId: approval.turnId,
+    },
+  );
+  state.pendingApprovals.set(approval.approvalId, {
+    appServer: state.appServer,
+    kind: approval.kind,
+    messageId: message.id,
+    method: request.method,
+    requestId: request.id,
+    threadId: approval.threadId,
+    turnId: approval.turnId,
+  });
+  const thread = updateThread(state.threads, state.messagesByThreadId, approval.threadId, {
+    state: "running",
+  });
+  return [
+    runtimeEventDraft(
+      state,
+      sourceEventId,
+      { type: "thread.message.created", thread, message },
+      { itemId: message.id, threadId: approval.threadId, turnId: approval.turnId },
+    ),
+  ];
+}
+
+/** Projects startTurn/readThread return values through the same idempotent path. */
+export function projectTurnSnapshot(
+  state: AppServerRuntimeEventProjectionState,
+  threadId: string,
+  turn: AppServerTurn,
+): RuntimeEventDraft[] {
+  if (threadTracking(state, threadId).finalizedTurnIds.has(turn.id)) {
+    return [];
+  }
+  const events = projectAppServerNotification(state, {
+    method: "turn/started",
+    params: { threadId, turn, turnId: turn.id },
+  });
+  for (const item of turn.items ?? []) {
+    events.push(
+      ...projectAppServerNotification(state, {
+        method: "item/completed",
+        params: { item, threadId, turnId: turn.id },
+      }),
+    );
+  }
+  if (!isAppServerTurnRunning(turn)) {
+    events.push(
+      ...projectAppServerNotification(state, {
+        method: "turn/completed",
+        params: { status: turn.status, threadId, turn, turnId: turn.id },
+      }),
+    );
+  }
+  return events;
+}
+
+function projectThreadStatus(
+  state: AppServerRuntimeEventProjectionState,
+  params: Record<string, unknown> | undefined,
+  threadId: string,
+  tracking: ThreadProjectionTracking,
+  sourceEventId: string,
+) {
+  const nextState = mapAppServerThreadState(params?.status);
+  ensureThread(state, threadId, nextState);
+  // The daemon can briefly report idle before the terminal turn event. The
+  // terminal event is authoritative while a turn is tracked as active.
+  if (nextState !== "running" && tracking.activeTurnId) {
+    return [];
+  }
+  const thread = updateThread(state.threads, state.messagesByThreadId, threadId, {
+    state: nextState,
+    ...(nextState === "running"
+      ? { activeTurnOrigin: state.threads.get(threadId)?.activeTurnOrigin ?? "external" }
+      : {}),
+  });
+  return [
+    runtimeEventDraft(state, sourceEventId, { type: "thread.state.changed", thread }, { threadId }),
+  ];
+}
+
+function projectThreadGoal(
+  state: AppServerRuntimeEventProjectionState,
+  method: string,
+  params: Record<string, unknown> | undefined,
+  threadId: string,
+  sourceEventId: string,
+) {
+  const thread = ensureThread(state, threadId, "idle");
+  const goal =
+    method === "thread/goal/updated"
+      ? mapAppServerThreadGoal(appServerThreadGoalFromParams(params))
+      : null;
+  const updatedThread = rememberThreadGoal(state.threads, thread, goal);
+  return [
+    runtimeEventDraft(
+      state,
+      sourceEventId,
+      { type: "thread.goal.updated", goal, thread: updatedThread },
+      { threadId },
+    ),
+  ];
+}
+
+function projectTurnStarted(
+  state: AppServerRuntimeEventProjectionState,
+  threadId: string,
+  turnId: string | undefined,
+  tracking: ThreadProjectionTracking,
+  sourceEventId: string,
+) {
+  ensureThread(state, threadId, "running");
+  if (turnId && tracking.activeTurnId !== turnId) {
+    tracking.activeTurnId = turnId;
+    tracking.lastTurnId = turnId;
+    tracking.assistantMessageId = undefined;
+    tracking.deltaOrdinalsByItemId.clear();
+    tracking.observedInputRequest = false;
+    tracking.producedTurnOutput = false;
+    state.activeTurnIdsByThreadId.set(threadId, turnId);
+  }
+  const thread = updateThread(state.threads, state.messagesByThreadId, threadId, {
+    activeTurnOrigin: state.threads.get(threadId)?.activeTurnOrigin ?? "external",
+    state: "running",
+  });
+  return [
+    runtimeEventDraft(
+      state,
+      sourceEventId,
+      { type: "thread.state.changed", thread },
+      { threadId, turnId },
+    ),
+  ];
+}
+
+function projectThreadItem(
+  state: AppServerRuntimeEventProjectionState,
+  method: "item/completed" | "item/started",
+  params: Record<string, unknown> | undefined,
+  threadId: string,
+  turnId: string | undefined,
+  tracking: ThreadProjectionTracking,
+  sourceEventId: string,
+) {
+  const item = params?.item;
+  if (!isAppServerThreadItem(item)) {
+    return [];
+  }
+  ensureThread(state, threadId, "running");
+  rememberActiveTurn(state, threadId, turnId, tracking);
+  if (item.type === "userMessage") {
+    const localUserMessage = state.localUserMessagesByThreadId.get(threadId);
+    if (localUserMessage?.canonicalItemId === item.id) {
+      return [];
+    }
+    if (
+      localUserMessage &&
+      replaceDuplicateInitialUserMessage(
+        state.messagesByThreadId,
+        threadId,
+        turnId,
+        item,
+        localUserMessage.id,
+        localUserMessage.content,
+      )
+    ) {
+      localUserMessage.canonicalItemId = item.id;
+      return [];
+    }
+  }
+  const message = upsertAppServerItemMessage(state.messagesByThreadId, threadId, turnId, item);
+  if (!message) {
+    return [];
+  }
+  if (message.role !== "user") {
+    tracking.producedTurnOutput = true;
+  }
+  if (message.role === "assistant") {
+    tracking.assistantMessageId = message.id;
+  }
+  const thread = updateThread(state.threads, state.messagesByThreadId, threadId, {
+    lastResult: message.role === "assistant" ? message.content : undefined,
+    state: "running",
+  });
+  const type =
+    method === "item/completed" && message.role === "assistant"
+      ? "thread.message.completed"
+      : "thread.message.created";
+  return [
+    runtimeEventDraft(
+      state,
+      sourceEventId,
+      { type, thread, message },
+      { itemId: message.id, threadId, turnId },
+    ),
+  ];
+}
+
+function projectAgentMessageDelta(
+  state: AppServerRuntimeEventProjectionState,
+  params: Record<string, unknown> | undefined,
+  threadId: string,
+  turnId: string | undefined,
+  tracking: ThreadProjectionTracking,
+  sourceEventId: string,
+) {
+  const itemId = firstString(params, ["itemId"]);
+  const delta = firstString(params, ["delta"]);
+  if (!itemId || !delta) {
+    return [];
+  }
+  ensureThread(state, threadId, "running");
+  rememberActiveTurn(state, threadId, turnId, tracking);
+  if (!state.messagesByThreadId.get(threadId)?.some((message) => message.id === itemId)) {
+    appendMessageWithId(state.messagesByThreadId, threadId, itemId, {
+      role: "assistant",
+      content: "",
+      state: "streaming",
+      turnId,
+    });
+  }
+  const existingMessage = state.messagesByThreadId
+    .get(threadId)
+    ?.find((message) => message.id === itemId);
+  const existingContent = existingMessage?.content ?? "";
+  // Exact repeated chunks are ambiguous without a protocol source sequence.
+  // Preserve them as incremental text rather than silently dropping valid
+  // output. Strictly longer prefix payloads are treated as cumulative deltas.
+  const normalizedDelta =
+    delta.length > existingContent.length && delta.startsWith(existingContent)
+      ? delta.slice(existingContent.length)
+      : delta;
+  const message = updateMessage(state.messagesByThreadId, threadId, itemId, {
+    content: `${existingContent}${normalizedDelta}`,
+    state: "streaming",
+  });
+  const ordinal = (tracking.deltaOrdinalsByItemId.get(itemId) ?? 0) + 1;
+  tracking.deltaOrdinalsByItemId.set(itemId, ordinal);
+  tracking.assistantMessageId = itemId;
+  tracking.producedTurnOutput = true;
+  updateThread(state.threads, state.messagesByThreadId, threadId, {
+    lastResult: message.content,
+    state: "running",
+  });
+  if (!normalizedDelta) {
+    return [];
+  }
+  return [
+    runtimeEventDraft(
+      state,
+      sourceEventId,
+      { type: "thread.message.delta", delta: normalizedDelta, messageId: itemId, threadId },
+      { identity: { content: message.content, ordinal }, itemId, threadId, turnId },
+    ),
+  ];
+}
+
+function projectTurnPlan(
+  state: AppServerRuntimeEventProjectionState,
+  params: Record<string, unknown> | undefined,
+  threadId: string,
+  turnId: string | undefined,
+  tracking: ThreadProjectionTracking,
+  sourceEventId: string,
+) {
+  ensureThread(state, threadId, "running");
+  rememberActiveTurn(state, threadId, turnId, tracking);
+  const content = planContentFromRecord(params);
+  const details = planDetailsFromRecord(params);
+  const messageId = `plan-${shortHash(stableStringify({ content, details, threadId, turnId }))}`;
+  const message = upsertSyntheticMessage(state.messagesByThreadId, threadId, messageId, {
+    role: "status",
+    kind: "plan",
+    content: content || "Plan updated",
+    details,
+    state: "completed",
+    turnId,
+  });
+  tracking.producedTurnOutput = true;
+  const thread = updateThread(state.threads, state.messagesByThreadId, threadId, {
+    state: "running",
+  });
+  return [
+    runtimeEventDraft(
+      state,
+      sourceEventId,
+      { type: "thread.message.created", thread, message },
+      { identity: { content, details }, itemId: message.id, threadId, turnId },
+    ),
+  ];
+}
+
+function projectTerminalTurn(
+  state: AppServerRuntimeEventProjectionState,
+  method: string,
+  params: Record<string, unknown> | undefined,
+  threadId: string,
+  turnId: string | undefined,
+  tracking: ThreadProjectionTracking,
+  sourceEventId: string,
+) {
+  const terminalTurnId = turnId ?? tracking.activeTurnId;
+  if (terminalTurnId && tracking.finalizedTurnIds.has(terminalTurnId)) {
+    return [];
+  }
+  if (terminalTurnId) {
+    tracking.finalizedTurnIds.add(terminalTurnId);
+    tracking.lastTurnId = terminalTurnId;
+  }
+  ensureThread(state, threadId, "running");
+  const terminalState = terminalTurnState(method, params);
+  const events: RuntimeEventDraft[] = [];
+
+  if (tracking.assistantMessageId) {
+    const assistantMessage = state.messagesByThreadId
+      .get(threadId)
+      ?.find((message) => message.id === tracking.assistantMessageId);
+    if (assistantMessage?.state === "streaming") {
+      const completedMessage = updateMessage(
+        state.messagesByThreadId,
+        threadId,
+        assistantMessage.id,
+        { state: "completed" },
+      );
+      const runningThread = updateThread(state.threads, state.messagesByThreadId, threadId, {
+        state: "running",
+      });
+      events.push(
+        runtimeEventDraft(
+          state,
+          sourceEventId,
+          { type: "thread.message.completed", message: completedMessage, thread: runningThread },
+          {
+            identity: "assistant-completed",
+            itemId: completedMessage.id,
+            threadId,
+            turnId: terminalTurnId,
+          },
+        ),
+      );
+    }
+  }
+
+  if (
+    terminalState === "completed" &&
+    !tracking.producedTurnOutput &&
+    !tracking.observedInputRequest
+  ) {
+    const content = "Codex finished this turn without returning a plan or response.";
+    const message = upsertSyntheticMessage(
+      state.messagesByThreadId,
+      threadId,
+      `empty-turn-${terminalTurnId ?? shortHash(sourceEventId)}`,
+      { role: "error", content, state: "failed", turnId: terminalTurnId },
+    );
+    const thread = updateThread(state.threads, state.messagesByThreadId, threadId, {
+      lastError: content,
+      state: "failed",
+    });
+    events.push(
+      runtimeEventDraft(
+        state,
+        sourceEventId,
+        { type: "thread.message.created", thread, message },
+        { identity: "empty-message", itemId: message.id, threadId, turnId: terminalTurnId },
+      ),
+      runtimeEventDraft(
+        state,
+        sourceEventId,
+        { type: "thread.error", thread, error: apiError("codex_empty_response", content).error },
+        { identity: "empty-error", threadId, turnId: terminalTurnId },
+      ),
+    );
+    finishTurnTracking(state, threadId, tracking, terminalTurnId);
+    return events;
+  }
+
+  const lastError = terminalState === "failed" ? turnErrorMessage(params) : undefined;
+  const thread = updateThread(state.threads, state.messagesByThreadId, threadId, {
+    lastError,
+    state: terminalState,
+  });
+  events.push(
+    runtimeEventDraft(
+      state,
+      sourceEventId,
+      { type: "thread.state.changed", thread },
+      { identity: terminalState, threadId, turnId: terminalTurnId },
+    ),
+  );
+
+  if (terminalState === "failed") {
+    const error = apiError("codex_run_failed", lastError ?? "Codex turn did not complete.").error;
+    const message = upsertSyntheticMessage(
+      state.messagesByThreadId,
+      threadId,
+      `failed-turn-${terminalTurnId ?? shortHash(sourceEventId)}`,
+      { role: "error", content: error.message, state: "failed", turnId: terminalTurnId },
+    );
+    const failedThread = updateThread(state.threads, state.messagesByThreadId, threadId, {
+      lastError: error.message,
+      state: "failed",
+    });
+    events.push(
+      runtimeEventDraft(
+        state,
+        sourceEventId,
+        { type: "thread.message.created", thread: failedThread, message },
+        { identity: "failure-message", itemId: message.id, threadId, turnId: terminalTurnId },
+      ),
+      runtimeEventDraft(
+        state,
+        sourceEventId,
+        { type: "thread.error", thread: failedThread, error },
+        { identity: "failure-error", threadId, turnId: terminalTurnId },
+      ),
+    );
+  }
+  finishTurnTracking(state, threadId, tracking, terminalTurnId);
+  return events;
+}
+
+function runtimeEventDraft(
+  state: AppServerRuntimeEventProjectionState,
+  sourceEventId: string,
+  event: StreamThreadRunEvent,
+  metadata: {
+    identity?: unknown;
+    itemId?: string;
+    threadId: string;
+    turnId?: string;
+  },
+): RuntimeEventDraft {
+  const parsed = StreamThreadRunEventSchema.parse(event);
+  const suffix = shortHash(
+    stableStringify({
+      eventType: parsed.type,
+      identity: metadata.identity,
+      itemId: metadata.itemId,
+    }),
+  );
+  return {
+    eventId: `${sourceEventId}:${parsed.type}:${suffix}`,
+    itemId: metadata.itemId,
+    payload: toJsonValue(parsed),
+    runtimeId: state.runtimeId,
+    threadId: metadata.threadId,
+    turnId: metadata.turnId,
+    type: parsed.type,
+  };
+}
+
+function buildSourceEventId(
+  state: AppServerRuntimeEventProjectionState,
+  input: {
+    itemId?: string;
+    method: string;
+    params: unknown;
+    threadId: string;
+    turnId?: string;
+  },
+) {
+  const semanticParams = sourceIdentityParams(input.method, input.params);
+  return [
+    "app-server",
+    shortHash(state.runtimeId),
+    input.method,
+    input.threadId,
+    input.turnId ?? "-",
+    input.itemId ?? "-",
+    shortHash(stableStringify(semanticParams)),
+  ].join(":");
+}
+
+function sourceIdentityParams(method: string, value: unknown): unknown {
+  const params = value && typeof value === "object" ? (value as Record<string, unknown>) : {};
+  switch (method) {
+    case "thread/status/changed":
+      return { status: params.status };
+    case "thread/goal/updated":
+    case "thread/goal/cleared":
+      return { goal: params.goal ?? null };
+    case "turn/started":
+      return {};
+    case "item/started":
+    case "item/completed":
+      return { item: params.item };
+    case "item/agentMessage/delta":
+      return {
+        delta: params.delta,
+        offset: params.relayContentLength,
+        ordinal: params.relayDeltaOrdinal,
+      };
+    case "turn/plan/updated":
+      return { content: planContentFromRecord(params), details: planDetailsFromRecord(params) };
+    case "turn-terminal":
+      return {
+        error: params.relayTerminalError,
+        state: params.relayTerminalState,
+      };
+    default:
+      return params;
+  }
+}
+
+function canonicalNotificationMethod(method: string) {
+  return ["turn/aborted", "turn/cancelled", "turn/completed", "turn/failed"].includes(method)
+    ? "turn-terminal"
+    : method;
+}
+
+function deltaIdentityParams(
+  state: AppServerRuntimeEventProjectionState,
+  params: Record<string, unknown> | undefined,
+  threadId: string,
+  tracking: ThreadProjectionTracking,
+) {
+  const itemId = firstString(params, ["itemId"]);
+  const existingContent = itemId
+    ? (state.messagesByThreadId.get(threadId)?.find((message) => message.id === itemId)?.content ??
+      "")
+    : "";
+  return {
+    ...params,
+    relayContentLength: existingContent.length,
+    relayDeltaOrdinal: itemId ? (tracking.deltaOrdinalsByItemId.get(itemId) ?? 0) + 1 : 0,
+  };
+}
+
+function notificationItemId(method: string, params: Record<string, unknown> | undefined) {
+  if (method === "item/started" || method === "item/completed") {
+    const item = params?.item;
+    return item && typeof item === "object"
+      ? firstString(item as Record<string, unknown>, ["id"])
+      : undefined;
+  }
+  return firstString(params, ["itemId"]);
+}
+
+function shouldRememberNotification(method: string) {
+  return (
+    method === "turn/started" ||
+    method === "item/started" ||
+    method === "item/completed" ||
+    method === "item/agentMessage/delta" ||
+    method === "turn/plan/updated" ||
+    method === "turn/aborted" ||
+    method === "turn/cancelled" ||
+    method === "turn/completed" ||
+    method === "turn/failed"
+  );
+}
+
+function rememberSourceEvent(state: AppServerRuntimeEventProjectionState, eventId: string) {
+  if (state.rememberedSourceEventIds.has(eventId)) {
+    return false;
+  }
+  if (state.rememberedSourceEventIds.size >= maxRememberedSourceEvents) {
+    const oldest = state.rememberedSourceEventIds.values().next().value;
+    if (oldest) {
+      state.rememberedSourceEventIds.delete(oldest);
+    }
+  }
+  state.rememberedSourceEventIds.add(eventId);
+  return true;
+}
+
+function threadTracking(state: AppServerRuntimeEventProjectionState, threadId: string) {
+  const existing = state.trackingByThreadId.get(threadId);
+  if (existing) {
+    return existing;
+  }
+  const tracking: ThreadProjectionTracking = {
+    activeTurnId: state.activeTurnIdsByThreadId.get(threadId),
+    deltaOrdinalsByItemId: new Map(),
+    finalizedTurnIds: new Set(),
+    observedInputRequest: false,
+    producedTurnOutput: false,
+  };
+  state.trackingByThreadId.set(threadId, tracking);
+  return tracking;
+}
+
+function rememberActiveTurn(
+  state: AppServerRuntimeEventProjectionState,
+  threadId: string,
+  turnId: string | undefined,
+  tracking: ThreadProjectionTracking,
+) {
+  if (!turnId) {
+    return;
+  }
+  tracking.activeTurnId = turnId;
+  tracking.lastTurnId = turnId;
+  state.activeTurnIdsByThreadId.set(threadId, turnId);
+}
+
+function finishTurnTracking(
+  state: AppServerRuntimeEventProjectionState,
+  threadId: string,
+  tracking: ThreadProjectionTracking,
+  terminalTurnId: string | undefined,
+) {
+  if (!terminalTurnId || state.activeTurnIdsByThreadId.get(threadId) === terminalTurnId) {
+    state.activeTurnIdsByThreadId.delete(threadId);
+  }
+  if (!terminalTurnId || tracking.activeTurnId === terminalTurnId) {
+    tracking.activeTurnId = undefined;
+    tracking.assistantMessageId = undefined;
+    tracking.observedInputRequest = false;
+    tracking.producedTurnOutput = false;
+    state.localUserMessagesByThreadId.delete(threadId);
+  }
+}
+
+function ensureThread(
+  state: AppServerRuntimeEventProjectionState,
+  threadId: string,
+  threadState: ThreadSummary["state"],
+) {
+  const existing = state.threads.get(threadId);
+  if (existing) {
+    return existing;
+  }
+  const now = new Date().toISOString();
+  const thread = ThreadSummarySchema.parse({
+    id: threadId,
+    title: "Codex thread",
+    createdAt: now,
+    updatedAt: now,
+    state: threadState,
+    source: "app-server",
+    runtimeId: state.runtimeId,
+    messageCount: state.messagesByThreadId.get(threadId)?.length ?? 0,
+  });
+  state.threads.set(threadId, thread);
+  return thread;
+}
+
+function upsertSyntheticMessage(
+  messagesByThreadId: Map<string, ChatMessage[]>,
+  threadId: string,
+  messageId: string,
+  input: Parameters<typeof appendMessageWithId>[3],
+) {
+  if (messagesByThreadId.get(threadId)?.some((message) => message.id === messageId)) {
+    return updateMessage(messagesByThreadId, threadId, messageId, input);
+  }
+  return appendMessageWithId(messagesByThreadId, threadId, messageId, input);
+}
+
+function isAppServerThreadItem(value: unknown): value is AppServerThreadItem {
+  if (!value || typeof value !== "object") {
+    return false;
+  }
+  const item = value as Record<string, unknown>;
+  return typeof item.id === "string" && item.id.length > 0 && typeof item.type === "string";
+}
+
+function toJsonValue(value: unknown): JsonValue {
+  return JSON.parse(JSON.stringify(value)) as JsonValue;
+}
+
+function stableStringify(value: unknown): string {
+  return JSON.stringify(sortJsonValue(value));
+}
+
+function sortJsonValue(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return value.map(sortJsonValue);
+  }
+  if (!value || typeof value !== "object") {
+    return value;
+  }
+  return Object.fromEntries(
+    Object.entries(value as Record<string, unknown>)
+      .filter(([, entry]) => entry !== undefined)
+      .sort(([left], [right]) => left.localeCompare(right))
+      .map(([key, entry]) => [key, sortJsonValue(entry)]),
+  );
+}
+
+function shortHash(value: string) {
+  return createHash("sha256").update(value).digest("hex").slice(0, 20);
+}

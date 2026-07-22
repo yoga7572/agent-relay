@@ -65,6 +65,7 @@ import {
   resolveCodexRelayUrl,
   streamThreadRun,
   uploadImageAttachments,
+  type ThreadStreamEventMetadata,
 } from "@/lib/codex-relay-api";
 import {
   hapticLightImpact,
@@ -108,8 +109,10 @@ import {
   updateRuntimePreferencesServerState,
 } from "@/lib/server-state";
 import { recordSuccessfulAiConversationForReviewPrompt } from "@/lib/store-review-prompt";
+import { threadLiveSyncPresentation } from "@/lib/thread-live-sync";
 import { concurrentTurnMessage } from "@/lib/thread-presence";
 import { completeThreadRunSession, handleThreadRunStreamEvent } from "@/lib/thread-run-stream";
+import { createThreadStreamCursorStore } from "@/lib/thread-stream-cursor";
 import { readCachedWorkspaceRuntimePreferences } from "@/lib/workspace-runtime-preferences-cache";
 import {
   appendComposerAttachments,
@@ -221,6 +224,7 @@ export function ChatScreen({ initialPairingUrl }: ChatScreenProps = {}) {
   const copyToastIdRef = useRef(0);
   const connectionErrorToastIdRef = useRef(0);
   const runtimePreferencesCoordinator = useMemo(createRuntimePreferencesCoordinator, []);
+  const threadStreamCursor = useMemo(createThreadStreamCursorStore, []);
   const [copyToast, setCopyToast] = useState<{ id: number } | undefined>(undefined);
   const [connectionErrorToast, setConnectionErrorToast] = useState<
     { id: number; message: string } | undefined
@@ -409,6 +413,7 @@ export function ChatScreen({ initialPairingUrl }: ChatScreenProps = {}) {
   const refreshPromiseRef = useRef<Promise<void> | undefined>(undefined);
   const lastStreamActivityAtRef = useRef(0);
   const streamGenerationRef = useRef(0);
+  const streamCursorReseedRef = useRef(new Set<string>());
   const threadStatusPollRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const activeThreadId = useSelector(() => chatStore$.activeThreadId.get());
   const connection = useSelector(() => chatStore$.connection.get());
@@ -499,6 +504,12 @@ export function ChatScreen({ initialPairingUrl }: ChatScreenProps = {}) {
     activeThread?.provider ??
     (activeThreadId ? providerFromThreadId(activeThreadId) : undefined) ??
     "codex";
+  const liveSync = threadLiveSyncPresentation(activeThread, Boolean(activeThreadId));
+  const liveSyncSendBlocked = liveSync.sendAction === "block";
+  const liveSyncNotice = liveSync.blockReason ?? liveSync.desktopNotice;
+  const liveSyncHeaderLabel = liveSync.desktopNotice
+    ? `${liveSync.label} · Relay-only`
+    : liveSync.label;
   const activeModels = useMemo(
     () => models.filter((model) => (model.provider ?? "codex") === activeProvider),
     [activeProvider, models],
@@ -645,6 +656,13 @@ export function ChatScreen({ initialPairingUrl }: ChatScreenProps = {}) {
       setThreadMessagesLoading(threadId, true);
       try {
         const response = await fetchThreadState(queryClient, threadId);
+        if (response.runtimeId && response.snapshotSeq !== undefined) {
+          threadStreamCursor.seed({
+            runtimeId: response.runtimeId,
+            snapshotSeq: response.snapshotSeq,
+            threadId,
+          });
+        }
         syncPairedSessionState();
         if (chatStore$.activeThreadId.peek() !== threadId) {
           return response.thread.state;
@@ -672,7 +690,40 @@ export function ChatScreen({ initialPairingUrl }: ChatScreenProps = {}) {
         setThreadMessagesLoading(threadId, false);
       }
     },
-    [queryClient, syncPairedSessionState],
+    [queryClient, syncPairedSessionState, threadStreamCursor],
+  );
+
+  const decideThreadStreamEvent = useCallback(
+    (threadId: string, metadata: ThreadStreamEventMetadata | undefined) => {
+      if (!metadata) {
+        return undefined;
+      }
+      const cursor = threadStreamCursor.get(threadId);
+      const runtimeId = metadata.runtimeId ?? cursor?.runtimeId;
+      if (!cursor || !runtimeId) {
+        return undefined;
+      }
+      return threadStreamCursor.decide({
+        eventId: metadata.eventId,
+        runtimeId,
+        seq: metadata.seq,
+        threadId,
+      });
+    },
+    [threadStreamCursor],
+  );
+
+  const reseedThreadStreamCursor = useCallback(
+    (threadId: string) => {
+      if (streamCursorReseedRef.current.has(threadId)) {
+        return;
+      }
+      streamCursorReseedRef.current.add(threadId);
+      void syncThreadSnapshot(threadId, { setOfflineOnError: false }).finally(() => {
+        streamCursorReseedRef.current.delete(threadId);
+      });
+    },
+    [syncThreadSnapshot],
   );
 
   const scheduleThreadStatusPoll = useCallback(
@@ -885,88 +936,95 @@ export function ChatScreen({ initialPairingUrl }: ChatScreenProps = {}) {
       setConnection("connected");
       clearThreadStatusPoll();
 
-      const close = streamThreadRun(
-        threadId,
-        {},
-        {
-          onEvent(event) {
-            if (streamGeneration !== streamGenerationRef.current) {
-              return;
+      const afterSeq = threadStreamCursor.get(threadId)?.lastSeq;
+      const close = streamThreadRun(threadId, afterSeq === undefined ? {} : { afterSeq }, {
+        onEvent(event, metadata) {
+          if (streamGeneration !== streamGenerationRef.current) {
+            return;
+          }
+          markStreamActivity();
+          receivedStreamEvent = true;
+          const cursorDecision = decideThreadStreamEvent(threadId, metadata);
+          if (cursorDecision && !cursorDecision.apply) {
+            if (cursorDecision.reason === "runtime-mismatch") {
+              reseedThreadStreamCursor(threadId);
             }
-            markStreamActivity();
-            receivedStreamEvent = true;
-            handleThreadRunStreamEvent(event, {
-              fallbackThreadId: threadId,
-              applyEvent: (streamEvent) => {
-                applyStreamEventToServerState(queryClient, streamEvent);
-              },
-              onPreviewTarget(previewThreadId, target) {
-                setWebPreviewTargetsByThreadId((current) => ({
-                  ...current,
-                  [previewThreadId]: target,
-                }));
-              },
-              onTerminal(terminalThreadId, terminalEvent) {
-                sawTerminalStreamEvent = true;
-                completeThreadRunSession({
-                  threadId: terminalThreadId,
-                  clearQueuedPrompts,
-                  onSuccessfulCompletion: recordSuccessfulAiConversationForReviewPrompt,
-                  setQueuedInputs: (queuedThreadId, inputs) =>
-                    setQueuedInputsState(queryClient, queuedThreadId, inputs),
-                  setRunning: (isRunning) =>
-                    setThreadRunningState(queryClient, terminalThreadId, isRunning),
-                  terminalEvent,
-                  refreshUsageStatus,
-                });
-              },
-            });
-          },
-          onError(caught) {
-            if (streamGeneration !== streamGenerationRef.current) {
-              return;
-            }
-            activeStreamRef.current?.close();
-            activeStreamRef.current = undefined;
-            if (receivedStreamEvent) {
-              void recoverThreadAfterStreamLoss(threadId, caught.message);
-              return;
-            }
-            void recoverThreadAfterStreamLoss(threadId, caught.message);
-          },
-          onClose() {
-            if (streamGeneration !== streamGenerationRef.current) {
-              return;
-            }
-            activeStreamRef.current = undefined;
-            if (!receivedStreamEvent) {
-              void recoverThreadAfterStreamLoss(
-                threadId,
-                "Agent Relay stream closed before the running thread attached.",
-              );
-              return;
-            }
-            if (!sawTerminalStreamEvent) {
-              void recoverThreadAfterStreamLoss(
-                threadId,
-                "Agent Relay stream closed before the running thread completed.",
-              );
-              return;
-            }
-            void refreshUsageStatus(threadId).catch(() => undefined);
-          },
+            return;
+          }
+          handleThreadRunStreamEvent(event, {
+            fallbackThreadId: threadId,
+            applyEvent: (streamEvent) => {
+              applyStreamEventToServerState(queryClient, streamEvent);
+            },
+            onPreviewTarget(previewThreadId, target) {
+              setWebPreviewTargetsByThreadId((current) => ({
+                ...current,
+                [previewThreadId]: target,
+              }));
+            },
+            onTerminal(terminalThreadId, terminalEvent) {
+              sawTerminalStreamEvent = true;
+              completeThreadRunSession({
+                threadId: terminalThreadId,
+                clearQueuedPrompts,
+                onSuccessfulCompletion: recordSuccessfulAiConversationForReviewPrompt,
+                setQueuedInputs: (queuedThreadId, inputs) =>
+                  setQueuedInputsState(queryClient, queuedThreadId, inputs),
+                setRunning: (isRunning) =>
+                  setThreadRunningState(queryClient, terminalThreadId, isRunning),
+                terminalEvent,
+                refreshUsageStatus,
+              });
+            },
+          });
         },
-      );
+        onError(caught) {
+          if (streamGeneration !== streamGenerationRef.current) {
+            return;
+          }
+          activeStreamRef.current?.close();
+          activeStreamRef.current = undefined;
+          if (receivedStreamEvent) {
+            void recoverThreadAfterStreamLoss(threadId, caught.message);
+            return;
+          }
+          void recoverThreadAfterStreamLoss(threadId, caught.message);
+        },
+        onClose() {
+          if (streamGeneration !== streamGenerationRef.current) {
+            return;
+          }
+          activeStreamRef.current = undefined;
+          if (!receivedStreamEvent) {
+            void recoverThreadAfterStreamLoss(
+              threadId,
+              "Agent Relay stream closed before the running thread attached.",
+            );
+            return;
+          }
+          if (!sawTerminalStreamEvent) {
+            void recoverThreadAfterStreamLoss(
+              threadId,
+              "Agent Relay stream closed before the running thread completed.",
+            );
+            return;
+          }
+          void refreshUsageStatus(threadId).catch(() => undefined);
+        },
+      });
       activeStreamRef.current = { kind: "run", threadId, close };
     },
     [
       clearThreadStatusPoll,
       clearQueuedPrompts,
+      decideThreadStreamEvent,
       detachCurrentStream,
       markStreamActivity,
       recoverThreadAfterStreamLoss,
+      reseedThreadStreamCursor,
       refreshUsageStatus,
       queryClient,
+      threadStreamCursor,
     ],
   );
 
@@ -981,42 +1039,54 @@ export function ChatScreen({ initialPairingUrl }: ChatScreenProps = {}) {
       streamGenerationRef.current = streamGeneration;
       setConnection("connected");
 
-      const close = streamThreadRun(
-        threadId,
-        {},
-        {
-          onEvent(event) {
-            if (
-              streamGeneration !== streamGenerationRef.current ||
-              activeStreamRef.current?.threadId !== threadId
-            ) {
-              return;
+      const afterSeq = threadStreamCursor.get(threadId)?.lastSeq;
+      const close = streamThreadRun(threadId, afterSeq === undefined ? {} : { afterSeq }, {
+        onEvent(event, metadata) {
+          if (
+            streamGeneration !== streamGenerationRef.current ||
+            activeStreamRef.current?.threadId !== threadId
+          ) {
+            return;
+          }
+          markStreamActivity();
+          const cursorDecision = decideThreadStreamEvent(threadId, metadata);
+          if (cursorDecision && !cursorDecision.apply) {
+            if (cursorDecision.reason === "runtime-mismatch") {
+              reseedThreadStreamCursor(threadId);
             }
-            markStreamActivity();
-            // A passive mirror is intentionally idle. Apply appended messages
-            // and metadata, but do not run the turn-terminal lifecycle used by
-            // Codex generations.
-            applyStreamEventToServerState(queryClient, event);
-          },
-          onError() {
-            if (streamGeneration !== streamGenerationRef.current) {
-              return;
-            }
-            activeStreamRef.current?.close();
-            activeStreamRef.current = undefined;
-            void syncThreadSnapshot(threadId, { setOfflineOnError: false });
-          },
-          onClose() {
-            if (streamGeneration !== streamGenerationRef.current) {
-              return;
-            }
-            activeStreamRef.current = undefined;
-          },
+            return;
+          }
+          // A passive mirror is intentionally idle. Apply appended messages
+          // and metadata, but do not run the turn-terminal lifecycle used by
+          // Codex generations.
+          applyStreamEventToServerState(queryClient, event);
         },
-      );
+        onError() {
+          if (streamGeneration !== streamGenerationRef.current) {
+            return;
+          }
+          activeStreamRef.current?.close();
+          activeStreamRef.current = undefined;
+          void syncThreadSnapshot(threadId, { setOfflineOnError: false });
+        },
+        onClose() {
+          if (streamGeneration !== streamGenerationRef.current) {
+            return;
+          }
+          activeStreamRef.current = undefined;
+        },
+      });
       activeStreamRef.current = { kind: "mirror", threadId, close };
     },
-    [detachCurrentStream, markStreamActivity, queryClient, syncThreadSnapshot],
+    [
+      decideThreadStreamEvent,
+      detachCurrentStream,
+      markStreamActivity,
+      queryClient,
+      reseedThreadStreamCursor,
+      syncThreadSnapshot,
+      threadStreamCursor,
+    ],
   );
 
   useEffect(() => {
@@ -1540,6 +1610,14 @@ export function ChatScreen({ initialPairingUrl }: ChatScreenProps = {}) {
     promptOverride?: string,
     collaborationModeOverride?: ThreadCollaborationMode,
   ) {
+    if (liveSyncSendBlocked) {
+      hapticWarning();
+      Alert.alert(
+        `${liveSync.label} task`,
+        liveSync.blockReason ?? "This task cannot accept a new turn right now.",
+      );
+      return;
+    }
     const isDraftPrompt = promptOverride === undefined;
     const composerThreadId = chatStore$.activeThreadId.peek();
     const draft = getComposerDraft(composerThreadId);
@@ -1689,9 +1767,11 @@ export function ChatScreen({ initialPairingUrl }: ChatScreenProps = {}) {
         setComposerAttachments(input.restoreAttachments ?? [], runThreadId);
         setComposerSkills(input.restoreSkills ?? [], runThreadId);
       };
+      const afterSeq = threadStreamCursor.get(runThreadId)?.lastSeq;
       const closeRunStream = streamThreadRun(
         runThreadId,
         {
+          ...(afterSeq === undefined ? {} : { afterSeq }),
           attachments: input.attachments,
           prompt: input.prompt,
           skills: input.skills,
@@ -1702,12 +1782,19 @@ export function ChatScreen({ initialPairingUrl }: ChatScreenProps = {}) {
           collaborationMode: input.collaborationMode,
         },
         {
-          onEvent(event) {
+          onEvent(event, metadata) {
             if (streamGeneration !== streamGenerationRef.current) {
               return;
             }
             markStreamActivity();
             receivedStreamEvent = true;
+            const cursorDecision = decideThreadStreamEvent(runThreadId, metadata);
+            if (cursorDecision && !cursorDecision.apply) {
+              if (cursorDecision.reason === "runtime-mismatch") {
+                reseedThreadStreamCursor(runThreadId);
+              }
+              return;
+            }
             if (event.type === "thread.state.changed" && event.thread.state === "running") {
               markQueuedPromptStarted(runThreadId, event.thread.lastPrompt);
             }
@@ -2350,6 +2437,16 @@ export function ChatScreen({ initialPairingUrl }: ChatScreenProps = {}) {
             onRefresh={refresh}
             onScanConnect={openScanner}
           />
+          {activeThreadId && liveSyncNotice ? (
+            <View accessibilityRole="alert" style={styles.concurrentTurnBanner}>
+              <ThemedText type="smallBold" style={styles.concurrentTurnTitle}>
+                {liveSync.label === "Live" ? "Relay-only task" : `${liveSync.label} sync`}
+              </ThemedText>
+              <ThemedText type="small" themeColor="textSecondary">
+                {liveSyncNotice}
+              </ThemedText>
+            </View>
+          ) : null}
           {concurrentTurnWarning ? (
             <View accessibilityRole="alert" style={styles.concurrentTurnBanner}>
               <ThemedText type="smallBold" style={styles.concurrentTurnTitle}>
@@ -2364,6 +2461,7 @@ export function ChatScreen({ initialPairingUrl }: ChatScreenProps = {}) {
       }
       composerDisabled={connection === "offline"}
       composerInputEditable={connection !== "offline" || hasPairedSession}
+      composerSendDisabled={liveSyncSendBlocked}
       composerFocusRecoveryKey={connection}
       collaborationMode={collaborationMode}
       composerFocusRequestKey={composerFocusRequestKey}
@@ -2419,7 +2517,7 @@ export function ChatScreen({ initialPairingUrl }: ChatScreenProps = {}) {
       rateLimitBuckets={rateLimitBuckets}
       skills={skills}
       skillsLoadState={skillsLoadState}
-      subtitle={activeWorkspacePath ?? "codex-relay"}
+      subtitle={`${liveSyncHeaderLabel} · ${activeWorkspacePath ?? "codex-relay"}`}
       threadId={activeThreadId}
       title={activeThread?.title ?? "Agent Relay"}
       trailingActions={chatTrailingActions}

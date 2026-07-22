@@ -262,6 +262,7 @@ export const ChatComposer = memo(function ChatComposer({
   onSaveGoal,
   onToggleGoalPause,
   rateLimitBuckets,
+  sendDisabled = false,
   skills,
   skillsLoadState,
   workspacePath,
@@ -300,6 +301,7 @@ export const ChatComposer = memo(function ChatComposer({
   onSaveGoal?: (objective: string) => void;
   onToggleGoalPause?: () => void;
   rateLimitBuckets: RateLimitBucket[];
+  sendDisabled?: boolean;
   skills: AgentSkill[];
   skillsLoadState: "idle" | "loading" | "loaded" | "failed";
   workspacePath?: string;
@@ -354,7 +356,7 @@ export const ChatComposer = memo(function ChatComposer({
   const hasMessageContent =
     Boolean(value.trim()) || attachments.length > 0 || selectedSkills.length > 0;
   const isAttachBusy = isAttachingImage || isAttachLaunchPending;
-  const canSend = hasMessageContent && !disabled && !isAttachBusy;
+  const canSend = hasMessageContent && !disabled && !sendDisabled && !isAttachBusy;
   const canStop = isRunning && !hasMessageContent;
   const showSendButton = !isRunning || hasMessageContent;
   const actionLabel = isRunning ? "Send running input" : "Send";
@@ -395,6 +397,7 @@ export const ChatComposer = memo(function ChatComposer({
     planConfirmationId &&
     planConfirmationId !== dismissedPlanConfirmationId &&
     !disabled &&
+    !sendDisabled &&
     !isRunning &&
     !hasMessageContent,
   );

@@ -55,6 +55,13 @@ export const VersionResponseSchema = z.object({
   service: z.literal("codex-relay-server"),
   packageName: z.literal("codex-relay"),
   packageVersion: z.string().min(1),
+  capabilities: z
+    .object({
+      desktopSyncCanary: z.boolean(),
+      eventReplay: z.boolean(),
+      persistentQueue: z.boolean(),
+    })
+    .optional(),
 });
 
 export const ThreadRunOptionsSchema = z.object({
@@ -387,6 +394,8 @@ export const ProviderDoctorResponseSchema = z.object({
 });
 
 export const ActiveTurnOriginSchema = z.enum(["relay", "external"]);
+export const ThreadRuntimeOwnerSchema = z.enum(["desktop", "shared", "relay"]);
+export const ThreadLiveSyncStatusSchema = z.enum(["live", "read_only", "reconnecting", "degraded"]);
 
 export const ThreadSummarySchema = z.object({
   id: z.string().min(1),
@@ -399,6 +408,11 @@ export const ThreadSummarySchema = z.object({
   model: z.string().optional(),
   serviceTier: z.string().optional(),
   runtimeMode: RuntimeModeSchema.optional(),
+  syncRuntimeMode: DesktopSyncRuntimeModeSchema.optional(),
+  runtimeId: z.string().min(1).optional(),
+  runtimeOwner: ThreadRuntimeOwnerSchema.optional(),
+  liveSyncStatus: ThreadLiveSyncStatusSchema.optional(),
+  degradedReason: z.string().min(1).optional(),
   approvalPolicy: ApprovalModeSchema.optional(),
   sandboxMode: SandboxModeSchema.optional(),
   reasoningEffort: ReasoningEffortSchema.optional(),
@@ -812,9 +826,14 @@ export const RunThreadRequestSchema = z
   .merge(PromptContextInputSchema)
   .merge(ThreadRunOptionsSchema.partial());
 
-export const StreamThreadRunRequestSchema = RunThreadRequestSchema.or(
+export const StreamThreadRunRequestSchema = RunThreadRequestSchema.extend({
+  afterSeq: z.number().int().nonnegative().optional(),
+  clientUserMessageId: z.string().trim().min(1).optional(),
+}).or(
   ThreadRunOptionsSchema.partial()
     .extend({
+      afterSeq: z.number().int().nonnegative().optional(),
+      clientUserMessageId: z.string().trim().min(1).optional(),
       prompt: z.string().trim().min(1).optional(),
     })
     .merge(PromptContextInputSchema),
@@ -921,6 +940,8 @@ export const ThreadDetailResponseSchema = z.object({
   thread: ThreadSummarySchema,
   messages: z.array(ChatMessageSchema),
   pendingInputRequests: z.array(PendingInputRequestSchema).default([]),
+  runtimeId: z.string().min(1).optional(),
+  snapshotSeq: z.number().int().nonnegative().optional(),
 });
 
 export const ThreadMessageDetailFieldSchema = z.enum(["output", "patch"]);
@@ -932,7 +953,7 @@ export const ThreadMessageDetailResponseSchema = z.object({
   value: z.string(),
 });
 
-export const StreamThreadRunEventSchema = z.discriminatedUnion("type", [
+const StreamThreadRunEventPayloadSchema = z.discriminatedUnion("type", [
   z.object({
     type: z.literal("thread.message.created"),
     thread: ThreadSummarySchema,
@@ -979,6 +1000,15 @@ export const StreamThreadRunEventSchema = z.discriminatedUnion("type", [
     threadId: z.string().min(1),
   }),
 ]);
+
+export const StreamThreadRunEventSchema = StreamThreadRunEventPayloadSchema.and(
+  z.object({
+    seq: z.number().int().positive().optional(),
+    eventId: z.string().min(1).optional(),
+    runtimeId: z.string().min(1).optional(),
+    originClientId: z.string().min(1).optional(),
+  }),
+);
 
 export type ThreadState = z.infer<typeof ThreadStateSchema>;
 export type ChatMessageRole = z.infer<typeof ChatMessageRoleSchema>;
@@ -1027,6 +1057,8 @@ export type CodexRemoteDoctorCheck = z.infer<typeof CodexRemoteDoctorCheckSchema
 export type CodexRealtimeDoctorCheck = z.infer<typeof CodexRealtimeDoctorCheckSchema>;
 export type DesktopSyncDoctorCheck = z.infer<typeof DesktopSyncDoctorCheckSchema>;
 export type DesktopSyncRuntimeMode = z.infer<typeof DesktopSyncRuntimeModeSchema>;
+export type ThreadRuntimeOwner = z.infer<typeof ThreadRuntimeOwnerSchema>;
+export type ThreadLiveSyncStatus = z.infer<typeof ThreadLiveSyncStatusSchema>;
 export type ProviderDoctorResponse = z.infer<typeof ProviderDoctorResponseSchema>;
 export type ChatMessage = z.infer<typeof ChatMessageSchema>;
 export type ThreadSummary = z.infer<typeof ThreadSummarySchema>;
@@ -1736,6 +1768,11 @@ export function createOpenApiDocument() {
             model: { type: "string" },
             serviceTier: { type: "string" },
             runtimeMode: { $ref: "#/components/schemas/RuntimeMode" },
+            syncRuntimeMode: { type: "string", enum: DesktopSyncRuntimeModeSchema.options },
+            runtimeId: { type: "string" },
+            runtimeOwner: { type: "string", enum: ThreadRuntimeOwnerSchema.options },
+            liveSyncStatus: { type: "string", enum: ThreadLiveSyncStatusSchema.options },
+            degradedReason: { type: "string" },
             approvalPolicy: { type: "string", enum: ["on-request", "on-failure", "never"] },
             sandboxMode: {
               type: "string",
@@ -1921,6 +1958,14 @@ export function createOpenApiDocument() {
             service: { type: "string", const: "codex-relay-server" },
             packageName: { type: "string", const: "codex-relay" },
             packageVersion: { type: "string" },
+            capabilities: {
+              type: "object",
+              properties: {
+                desktopSyncCanary: { type: "boolean" },
+                eventReplay: { type: "boolean" },
+                persistentQueue: { type: "boolean" },
+              },
+            },
           },
         },
         RuntimePreferences: {
@@ -2239,6 +2284,8 @@ export function createOpenApiDocument() {
         StreamThreadRunRequest: {
           type: "object",
           properties: {
+            afterSeq: { type: "integer", minimum: 0 },
+            clientUserMessageId: { type: "string" },
             attachments: {
               type: "array",
               maxItems: 6,
@@ -2361,6 +2408,8 @@ export function createOpenApiDocument() {
               type: "array",
               items: { $ref: "#/components/schemas/PendingInputRequest" },
             },
+            runtimeId: { type: "string" },
+            snapshotSeq: { type: "integer", minimum: 0 },
           },
         },
         ThreadMessageDetailResponse: {
@@ -2374,6 +2423,13 @@ export function createOpenApiDocument() {
           },
         },
         StreamThreadRunEvent: {
+          type: "object",
+          properties: {
+            seq: { type: "integer", minimum: 1 },
+            eventId: { type: "string" },
+            runtimeId: { type: "string" },
+            originClientId: { type: "string" },
+          },
           oneOf: [
             { type: "object", properties: { type: { const: "thread.message.created" } } },
             { type: "object", properties: { type: { const: "thread.message.delta" } } },

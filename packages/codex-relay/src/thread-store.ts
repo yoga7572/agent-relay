@@ -386,6 +386,11 @@ export function rememberAppServerThread(
         : undefined,
     goal: existingThread?.goal ?? mappedThread.goal,
     ...runtimeMetadataFromOptions(existingThread ?? {}),
+    syncRuntimeMode: existingThread?.syncRuntimeMode,
+    runtimeId: existingThread?.runtimeId,
+    runtimeOwner: existingThread?.runtimeOwner,
+    liveSyncStatus: existingThread?.liveSyncStatus,
+    degradedReason: existingThread?.degradedReason,
     model: existingThread?.model ?? mappedThread.model,
   });
   threads.set(threadWithLocalRuntime.id, threadWithLocalRuntime);
@@ -582,12 +587,16 @@ export function shouldPreferDuplicateThreadMessage(candidate: ChatMessage, exist
 export function threadDetailResponse(input: {
   messages: ChatMessage[];
   pendingInputRequests: PendingInputRequest[];
+  runtimeId?: string;
+  snapshotSeq?: number;
   thread: ThreadMetadata;
 }) {
   return ThreadDetailResponseSchema.parse({
     thread: input.thread,
     messages: input.messages,
     pendingInputRequests: input.pendingInputRequests,
+    runtimeId: input.runtimeId,
+    snapshotSeq: input.snapshotSeq,
   });
 }
 

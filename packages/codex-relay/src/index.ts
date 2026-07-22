@@ -15,6 +15,7 @@ import {
   resolveCodexSharedAppServerSocketPath,
 } from "./codex-binary.js";
 import { isRelayDebugEnabled, relayDebugLog } from "./debug-log.js";
+import { readDesktopSyncState } from "./desktop-sync.js";
 import {
   createPairingQrPayload,
   getConnectUrlCandidates,
@@ -24,6 +25,7 @@ import {
 import { createTursoPairingSessionStore } from "./pairing-store.js";
 import { codexRelayDataPath, legacyCodexRelayDataPath } from "./paths.js";
 import { createFileRuntimePreferencesStore } from "./preferences-store.js";
+import { createRelayStateStore } from "./relay-state-store.js";
 import {
   createServerIdentity,
   createServerIdentityFromPrivateKey,
@@ -66,6 +68,14 @@ const sessionStore = await createTursoPairingSessionStore(
 const preferencesStore = createFileRuntimePreferencesStore(
   process.env.CODEX_RELAY_PREFERENCES_PATH ?? (await prepareCodexRelayDataPath("preferences.json")),
 );
+const relayStateStore = await createRelayStateStore(
+  process.env.CODEX_RELAY_STATE_DB_PATH ??
+    (await prepareCodexRelayDataPath("relay-state.db", [
+      "relay-state.db-shm",
+      "relay-state.db-wal",
+    ])),
+);
+await relayStateStore.pruneEvents();
 let appServerMode = resolveCodexAppServerMode();
 let appServer = new CodexAppServerClient();
 let appServerDegradedReason: string | undefined;
@@ -84,6 +94,19 @@ if (appServerMode !== "stdio") {
     appServer = new CodexAppServerClient();
   }
 }
+const syncRuntimeMode = appServerDegradedReason
+  ? "degraded"
+  : appServerMode === "stdio"
+    ? "relay_private"
+    : "shared_live";
+const desktopSyncState = appServerMode === "stdio" ? undefined : await readDesktopSyncState();
+const runtimeId = createHash("sha256")
+  .update(
+    appServerMode === "stdio"
+      ? `relay-private:${process.pid}:${Date.now()}:${randomBytes(16).toString("hex")}`
+      : `desktop-shared:${desktopSyncState?.fingerprint ?? resolveCodexSharedAppServerSocketPath()}`,
+  )
+  .digest("hex");
 process.once("SIGINT", () => stopAppServer(130));
 process.once("SIGTERM", () => stopAppServer(143));
 process.once("exit", () => appServer.close());
@@ -154,6 +177,9 @@ serve(
         },
       },
       preferences: preferencesStore,
+      relayStateStore,
+      runtimeId,
+      syncRuntimeMode,
     }).fetch,
     hostname,
     port,
