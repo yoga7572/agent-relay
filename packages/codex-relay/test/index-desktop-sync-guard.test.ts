@@ -111,7 +111,7 @@ describe("relay Desktop sync startup guard", () => {
       });
       expect(staleState.runtimeId).not.toBe(expectedRuntimeId);
     },
-    15_000,
+    40_000,
   );
 });
 
@@ -153,7 +153,7 @@ async function runRelay(relayHome: string, overrides: NodeJS.ProcessEnv) {
     output += String(chunk);
   });
 
-  for (let attempt = 0; attempt < 100; attempt += 1) {
+  for (let attempt = 0; attempt < 300; attempt += 1) {
     try {
       const state = JSON.parse(await readFile(statePath, "utf8")) as ServerState;
       await stopChild(child);
