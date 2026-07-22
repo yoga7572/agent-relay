@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { isIP } from "node:net";
 import { networkInterfaces } from "node:os";
 
 export type ConnectUrlCandidate = {
@@ -7,8 +8,9 @@ export type ConnectUrlCandidate = {
 };
 
 export function getConnectUrlGuidance(url: string) {
-  const host = parseUrlHost(url);
-  if (!host) {
+  const parsedUrl = parseUrl(url);
+  const host = parsedUrl?.hostname.toLowerCase();
+  if (!parsedUrl || !host) {
     return undefined;
   }
 
@@ -17,11 +19,14 @@ export function getConnectUrlGuidance(url: string) {
   }
 
   if (isTailscaleHost(host)) {
+    if (parsedUrl.protocol === "https:" && isTailscaleDnsHost(host)) {
+      return "Using Tailscale Serve over HTTPS. Keep Tailscale connected on both this computer and the phone.";
+    }
     return "Using Tailscale. Keep Tailscale connected on both this computer and the phone.";
   }
 
   if (isPrivateIPv4Host(host) || isLocalIPv6Host(host)) {
-    return "Using a local Wi-Fi/LAN address. Keep the phone and computer on the same network; if pairing is flaky, try Tailscale.";
+    return "Using a local Wi-Fi/LAN address. It only works on the same network. If this saved LAN address is no longer reachable, switch to a Tailscale Serve/DNS address and retry.";
   }
 
   return "Using a configured or public address. Make sure the phone can reach it before pairing.";
@@ -44,11 +49,61 @@ export function createPairingQrPayload(details: { serverPublicKey: string; serve
 }
 
 export function getConnectUrlCandidates(details: { listenUrl: string; port: number }) {
-  return dedupeCandidates([
-    ...tailscaleConnectUrlCandidates(details.port),
-    ...localNetworkConnectUrlCandidates(details.port),
-    { label: "Server", url: details.listenUrl },
-  ]);
+  return prioritizeConnectUrlCandidates(
+    dedupeCandidates([
+      ...tailscaleConnectUrlCandidates(details.port),
+      ...localNetworkConnectUrlCandidates(details.port),
+      { label: "Server", url: details.listenUrl },
+    ]),
+  );
+}
+
+export function prioritizeConnectUrlCandidates(candidates: ConnectUrlCandidate[]) {
+  return candidates
+    .map((candidate, index) => ({ candidate, index }))
+    .sort(
+      (left, right) =>
+        connectUrlPriority(left.candidate.url) - connectUrlPriority(right.candidate.url) ||
+        left.index - right.index,
+    )
+    .map(({ candidate }) => candidate);
+}
+
+export function assertSecureAppServerRemoteAddress(
+  address: string,
+  label = "App-server remote address",
+) {
+  if (address === "unix://") {
+    return address;
+  }
+
+  let url: URL;
+  try {
+    url = new URL(address);
+  } catch {
+    throw new Error(`${label} must be unix:// or a loopback ws://IP:PORT.`);
+  }
+
+  if (
+    url.protocol !== "ws:" ||
+    !url.hostname ||
+    isIP(url.hostname.replace(/^\[|\]$/g, "")) === 0 ||
+    !url.port ||
+    url.pathname !== "/" ||
+    url.username ||
+    url.password ||
+    url.search ||
+    url.hash
+  ) {
+    throw new Error(`${label} must be unix:// or a loopback ws://IP:PORT.`);
+  }
+
+  if (url.hostname !== "127.0.0.1" && url.hostname !== "[::1]") {
+    throw new Error(
+      `${label} only accepts a loopback WebSocket app-server. Keep app-server on 127.0.0.1/[::1], then expose Agent Relay through Tailscale Serve or connect through an SSH tunnel.`,
+    );
+  }
+  return address;
 }
 
 export function normalizeUrl(value: string | undefined) {
@@ -121,6 +176,30 @@ function dedupeCandidates(candidates: ConnectUrlCandidate[]) {
   return [...deduped.values()];
 }
 
+function connectUrlPriority(url: string) {
+  const parsed = parseUrl(url);
+  if (!parsed) {
+    return 5;
+  }
+  const host = parsed.hostname.toLowerCase();
+  if (parsed.protocol === "https:" && isTailscaleDnsHost(host)) {
+    return 0;
+  }
+  if (isTailscaleDnsHost(host)) {
+    return 1;
+  }
+  if (isTailscaleIPv4Host(host)) {
+    return 2;
+  }
+  if (isPrivateIPv4Host(host) || isLocalIPv6Host(host)) {
+    return 3;
+  }
+  if (isLocalhost(host) || isUnspecifiedHost(host)) {
+    return 5;
+  }
+  return 4;
+}
+
 function compactCandidateHosts(primaryServerUrl: string, serverUrls: string[]) {
   const primary = parseUrl(primaryServerUrl);
   if (!primary) {
@@ -150,14 +229,6 @@ function parseUrl(url: string) {
   }
 }
 
-function parseUrlHost(url: string) {
-  try {
-    return new URL(url).hostname.toLowerCase();
-  } catch {
-    return undefined;
-  }
-}
-
 function isLocalhost(host: string) {
   return host === "localhost" || host === "127.0.0.1" || host === "::1";
 }
@@ -167,9 +238,11 @@ function isUnspecifiedHost(host: string) {
 }
 
 function isTailscaleHost(host: string) {
-  return (
-    host.endsWith(".ts.net") || host.endsWith(".beta.tailscale.net") || isTailscaleIPv4Host(host)
-  );
+  return isTailscaleDnsHost(host) || isTailscaleIPv4Host(host);
+}
+
+function isTailscaleDnsHost(host: string) {
+  return host.endsWith(".ts.net") || host.endsWith(".beta.tailscale.net");
 }
 
 function isPrivateIPv4Host(host: string) {
@@ -192,6 +265,9 @@ function isTailscaleIPv4Host(host: string) {
 
 function isLocalIPv6Host(host: string) {
   const normalized = host.replace(/^\[/, "").replace(/\]$/, "");
+  if (isIP(normalized) !== 6) {
+    return false;
+  }
   return (
     normalized.startsWith("fe80:") || normalized.startsWith("fc") || normalized.startsWith("fd")
   );
@@ -222,16 +298,76 @@ function getTailscaleServeHttpsUrl(dnsName: string, port: number) {
       stdio: ["ignore", "pipe", "ignore"],
       timeout: 1500,
     });
-    const serveStatus = JSON.parse(output) as {
-      TCP?: Record<string, { HTTPS?: boolean }>;
-      Web?: Record<string, unknown>;
-    };
-    const portKey = String(port);
-    const hostPort = `${dnsName}:${portKey}`;
-    return serveStatus.TCP?.[portKey]?.HTTPS && serveStatus.Web?.[hostPort]
-      ? `https://${hostPort}`
+    return tailscaleServeHttpsUrlFromStatus(JSON.parse(output), dnsName, port);
+  } catch {
+    return undefined;
+  }
+}
+
+export function tailscaleServeHttpsUrlFromStatus(
+  status: unknown,
+  dnsName: string,
+  targetPort: number,
+) {
+  if (!status || typeof status !== "object" || Array.isArray(status)) {
+    return undefined;
+  }
+  const record = status as Record<string, unknown>;
+  const tcp = objectRecord(record.TCP);
+  const web = objectRecord(record.Web);
+  if (!tcp || !web) {
+    return undefined;
+  }
+
+  const normalizedDnsName = dnsName.replace(/\.$/, "").toLowerCase();
+  for (const [hostPort, webConfig] of Object.entries(web)) {
+    const parsedHostPort = parseHostPort(hostPort);
+    if (!parsedHostPort || parsedHostPort.hostname !== normalizedDnsName) {
+      continue;
+    }
+    const tcpConfig = objectRecord(tcp[String(parsedHostPort.port)]);
+    if (tcpConfig?.HTTPS !== true || !webConfigTargetsPort(webConfig, targetPort)) {
+      continue;
+    }
+    return parsedHostPort.port === 443
+      ? `https://${normalizedDnsName}`
+      : `https://${normalizedDnsName}:${parsedHostPort.port}`;
+  }
+  return undefined;
+}
+
+function webConfigTargetsPort(value: unknown, targetPort: number) {
+  const handlers = objectRecord(objectRecord(value)?.Handlers);
+  if (!handlers) {
+    return false;
+  }
+  return Object.values(handlers).some((handler) => {
+    const proxy = objectRecord(handler)?.Proxy;
+    if (typeof proxy !== "string") {
+      return false;
+    }
+    try {
+      return Number(new URL(proxy).port) === targetPort;
+    } catch {
+      return false;
+    }
+  });
+}
+
+function parseHostPort(value: string) {
+  try {
+    const parsed = new URL(`https://${value}`);
+    const port = Number(parsed.port || "443");
+    return Number.isInteger(port) && port > 0 && port <= 65_535
+      ? { hostname: parsed.hostname.toLowerCase(), port }
       : undefined;
   } catch {
     return undefined;
   }
+}
+
+function objectRecord(value: unknown) {
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : undefined;
 }

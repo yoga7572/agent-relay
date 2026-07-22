@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
-import { isIP } from "node:net";
 import { homedir, platform as currentPlatform } from "node:os";
 import { extname, isAbsolute, join, resolve } from "node:path";
+
+import { assertSecureAppServerRemoteAddress } from "./pairing-url-candidates.js";
 
 const stdioAppServerArgs = ["app-server", "--listen", "stdio://"] as const;
 const managedAppServerArgs = ["app-server", "daemon", "start"] as const;
@@ -123,7 +124,13 @@ export function resolveCodexSharedAppServerRemoteAddress(
   if (!configuredAddress) {
     return platform === "win32" ? sharedWindowsServerUrl : "unix://";
   }
-  return validateSharedAppServerRemoteAddress(configuredAddress);
+  const validatedAddress = validateSharedAppServerRemoteAddress(configuredAddress);
+  if (platform === "win32" && validatedAddress === "unix://") {
+    throw new Error(
+      `${sharedAppServerRemoteEnv} must be a loopback ws://IP:PORT on native Windows. Expose Agent Relay through Tailscale Serve or connect through an SSH tunnel instead.`,
+    );
+  }
+  return validatedAddress;
 }
 
 export function resolveCodexSharedAppServerConnectAddress(
@@ -190,35 +197,7 @@ function shouldUseWindowsShell(command: string) {
 }
 
 function validateSharedAppServerRemoteAddress(address: string) {
-  let url: URL;
-  try {
-    url = new URL(address);
-  } catch {
-    throw new Error(`${sharedAppServerRemoteEnv} must be unix:// or ws://IP:PORT.`);
-  }
-  if (address === "unix://") {
-    return address;
-  }
-  if (
-    url.protocol !== "ws:" ||
-    !url.hostname ||
-    isIP(url.hostname.replace(/^\[|\]$/g, "")) === 0 ||
-    !url.port ||
-    url.pathname !== "/" ||
-    url.username ||
-    url.password ||
-    url.search ||
-    url.hash
-  ) {
-    throw new Error(`${sharedAppServerRemoteEnv} must be unix:// or ws://IP:PORT.`);
-  }
-  const isLoopback = url.hostname === "127.0.0.1" || url.hostname === "[::1]";
-  if (!isLoopback) {
-    throw new Error(
-      `${sharedAppServerRemoteEnv} only accepts a loopback WebSocket. Use an SSH tunnel or put the loopback listener behind TLS and connect clients with wss://.`,
-    );
-  }
-  return address;
+  return assertSecureAppServerRemoteAddress(address, sharedAppServerRemoteEnv);
 }
 
 function sharedAppServerAuthArgs(remoteAddress: string, env: NodeJS.ProcessEnv) {

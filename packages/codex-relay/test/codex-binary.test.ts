@@ -169,6 +169,15 @@ describe("Codex app-server spawn resolution", () => {
     });
   });
 
+  it("rejects Unix sockets on native Windows", () => {
+    expect(() =>
+      resolveCodexSharedAppServerSpawn({
+        env: { CODEX_RELAY_APP_SERVER_REMOTE: "unix://" },
+        platform: "win32",
+      }),
+    ).toThrow("must be a loopback ws://IP:PORT on native Windows");
+  });
+
   it("supports a loopback WebSocket for SSH forwarding on POSIX", () => {
     const env = { CODEX_RELAY_APP_SERVER_REMOTE: "ws://127.0.0.1:9788" };
 
@@ -219,7 +228,7 @@ describe("Codex app-server spawn resolution", () => {
         },
         platform: "linux",
       }),
-    ).toThrow("connect clients with wss://");
+    ).toThrow("Tailscale Serve or connect through an SSH tunnel");
   });
 
   it("rejects short app-server auth tokens", () => {
