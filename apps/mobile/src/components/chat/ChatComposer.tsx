@@ -1226,10 +1226,14 @@ export const ChatComposer = memo(function ChatComposer({
           onPress={openGoalEditorFromSheet}
         />
         <SheetActionRow
-          accessibilityLabel={isPlanMode ? "Turn off Plan mode" : "Turn on Plan mode"}
+          accessibilityLabel={isPlanMode ? "Switch to Execute mode" : "Switch to Plan mode"}
           icon="controls"
-          title="Plan mode"
-          subtitle={isPlanMode ? "Plan first, then wait" : "Ask Codex to plan before editing"}
+          title={isPlanMode ? "Mode: Plan" : "Mode: Execute"}
+          subtitle={
+            isPlanMode
+              ? "Plan first and wait before editing"
+              : "Edit files and run tools with the selected permissions"
+          }
           selected={isPlanMode}
           onPress={togglePlanMode}
         />

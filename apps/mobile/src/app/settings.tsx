@@ -238,6 +238,7 @@ export default function SettingsScreen() {
     )
     .sort((left, right) => Number(Boolean(right.installed)) - Number(Boolean(left.installed)));
   const visibleCodexPlugins = codexPlugins.slice(0, 12);
+  const visibleCodexApps = (codexAppsQuery.data?.data ?? []).slice(0, 8);
   const isAppUpdatePending =
     appUpdate.status === "downloading" ||
     appUpdate.status === "ready" ||
@@ -641,6 +642,26 @@ export default function SettingsScreen() {
                     </ThemedText>
                   </View>
                 </View>
+                {visibleCodexApps.map((app, index) => (
+                  <View key={codexAppKey(app, index)} style={styles.usageRow}>
+                    <View style={styles.usageCopy}>
+                      <ThemedText type="smallBold" style={styles.usageTitle}>
+                        {codexAppDisplayName(app, index)}
+                      </ThemedText>
+                      <ThemedText type="small" themeColor="textSecondary" numberOfLines={2}>
+                        Available in Codex. Direct composer mentions are unavailable in this
+                        runtime.
+                      </ThemedText>
+                    </View>
+                  </View>
+                ))}
+                {!codexAppsQuery.isFetching && visibleCodexApps.length === 0 ? (
+                  <View style={styles.usageRow}>
+                    <ThemedText type="small" themeColor="textSecondary">
+                      No connected apps are available from this Codex runtime.
+                    </ThemedText>
+                  </View>
+                ) : null}
                 {visibleCodexPlugins.map((plugin) => {
                   const displayName = plugin.interface?.displayName ?? plugin.name;
                   const busy =
@@ -1346,6 +1367,26 @@ function InfoLine({
       </ThemedText>
     </Animated.View>
   );
+}
+
+function codexAppDisplayName(app: Record<string, unknown>, index: number) {
+  return (
+    firstCodexAppString(app, ["displayName", "name", "title", "id"]) ?? `Codex app ${index + 1}`
+  );
+}
+
+function codexAppKey(app: Record<string, unknown>, index: number) {
+  return firstCodexAppString(app, ["id", "slug", "name", "displayName"]) ?? `codex-app-${index}`;
+}
+
+function firstCodexAppString(app: Record<string, unknown>, keys: string[]) {
+  for (const key of keys) {
+    const value = app[key];
+    if (typeof value === "string" && value.trim()) {
+      return value.trim();
+    }
+  }
+  return undefined;
 }
 
 function connectedComputerName(serverUrl: string) {
