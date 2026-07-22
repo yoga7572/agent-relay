@@ -75,6 +75,52 @@ describe("desktop sync", () => {
     ).resolves.toBe(false);
   });
 
+  it("accepts a different standalone daemon version only after the protocol probe passes", async () => {
+    const fixture = await createFixture();
+    const commands = createCommandRunner(fixture);
+    commands.daemonBinary = fixture.cliBinary;
+    commands.daemonVersion = "0.144.6";
+    const probeDaemon = vi.fn<(env: NodeJS.ProcessEnv) => Promise<string[]>>(async (env) => {
+      expect(env.CODEX_BIN).toBe(fixture.cliBinary);
+      expect(env.CODEX_RELAY_APP_SERVER_MODE).toBe("daemon");
+      return ["initialize", "model/list", "thread/list"];
+    });
+
+    const state = await enableDesktopSync({
+      ...fixture.options,
+      probeDaemon,
+      runCommand: commands.run,
+    });
+
+    expect(probeDaemon).toHaveBeenCalledOnce();
+    expect(state).toMatchObject({
+      appVersion: "0.145.0-alpha.27",
+      daemonBinary: fixture.cliBinary,
+      daemonVersion: "0.144.6",
+      status: "prepared",
+    });
+    expect(commands.launchctl.get("CODEX_APP_SERVER_USE_LOCAL_DAEMON")).toBe("1");
+  });
+
+  it("keeps Desktop private when the standalone daemon protocol probe fails", async () => {
+    const fixture = await createFixture();
+    const commands = createCommandRunner(fixture);
+    commands.daemonBinary = fixture.cliBinary;
+    commands.daemonVersion = "0.144.6";
+
+    await expect(
+      enableDesktopSync({
+        ...fixture.options,
+        probeDaemon: async () => {
+          throw new Error("initialize is incompatible");
+        },
+        runCommand: commands.run,
+      }),
+    ).rejects.toThrow("initialize is incompatible");
+
+    expect(commands.launchctl.get("CODEX_APP_SERVER_USE_LOCAL_DAEMON")).toBeUndefined();
+  });
+
   it("verifies only after both Desktop and Relay client evidence is present", async () => {
     const fixture = await createFixture();
     const commands = createCommandRunner(fixture);
@@ -237,6 +283,7 @@ function createCommandRunner(
 ) {
   const state = {
     appVersion: "0.145.0-alpha.27",
+    daemonBinary: fixture.desktopBinary,
     daemonRunning: initial.daemonRunning ?? true,
     daemonVersion: "0.145.0-alpha.27",
     launchctl: new Map<string, string>([["CODEX_HOME", fixture.codexHome]]),
@@ -268,6 +315,7 @@ function createCommandRunner(
         stdout: JSON.stringify({
           appServerVersion: state.daemonVersion,
           cliVersion: state.daemonVersion,
+          managedCodexPath: state.daemonBinary,
           socketPath: fixture.socketPath,
         }),
         stderr: "",

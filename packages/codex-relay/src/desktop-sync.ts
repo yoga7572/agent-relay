@@ -96,6 +96,7 @@ type AppMetadata = {
 };
 
 type DaemonStatus = {
+  managedBinary?: string;
   running: boolean;
   socketPath?: string;
   version?: string;
@@ -295,6 +296,7 @@ export async function enableDesktopSync(options: DesktopSyncOptions = {}) {
   const candidates = [...new Set([desktopBinary, cliBinary])];
   let daemonBinary = desktopBinary;
   let daemon = await daemonStatus(runCommand, daemonBinary);
+  daemonBinary = daemon.managedBinary ?? daemonBinary;
   let lastStartError: unknown;
   if (!daemon.running) {
     for (const candidate of candidates) {
@@ -302,7 +304,11 @@ export async function enableDesktopSync(options: DesktopSyncOptions = {}) {
         await runCommand(candidate, ["app-server", "daemon", "start"]);
         const candidateStatus = await daemonStatus(runCommand, candidate);
         if (candidateStatus.running && candidateStatus.version) {
-          daemonBinary = candidate;
+          // The official daemon manager can select its standalone install even
+          // when Desktop's bundled CLI starts it. Record the binary that is
+          // actually serving the socket and let the protocol canary decide
+          // whether this App/daemon combination is compatible.
+          daemonBinary = candidateStatus.managedBinary ?? candidate;
           daemon = candidateStatus;
           break;
         }
@@ -322,11 +328,6 @@ export async function enableDesktopSync(options: DesktopSyncOptions = {}) {
   if (daemon.socketPath && resolve(daemon.socketPath) !== resolve(socketPath)) {
     throw new Error(
       `The managed daemon is using ${daemon.socketPath}; expected the official socket ${socketPath}.`,
-    );
-  }
-  if (daemon.version !== appVersion) {
-    throw new Error(
-      `Codex Desktop bundles ${appVersion}, but the running daemon is ${daemon.version}. Disable Desktop sync and stop the mismatched daemon before retrying.`,
     );
   }
 
@@ -493,12 +494,15 @@ async function daemonStatus(
     const result = await runCommand(binary, ["app-server", "daemon", "version"]);
     const parsed = JSON.parse(result.stdout || result.stderr) as {
       appServerVersion?: unknown;
+      managedCodexPath?: unknown;
       socketPath?: unknown;
       status?: unknown;
     };
     const version =
       typeof parsed.appServerVersion === "string" ? parsed.appServerVersion : undefined;
     return {
+      managedBinary:
+        typeof parsed.managedCodexPath === "string" ? parsed.managedCodexPath : undefined,
       running: Boolean(version) && parsed.status !== "stopped",
       socketPath: typeof parsed.socketPath === "string" ? parsed.socketPath : undefined,
       version,
