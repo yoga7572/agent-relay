@@ -333,11 +333,56 @@ export const CodexRealtimeDoctorCheckSchema = z.object({
   action: z.string().min(1).optional(),
 });
 
+export const DesktopSyncRuntimeModeSchema = z.enum([
+  "shared_live",
+  "desktop_private",
+  "relay_private",
+  "degraded",
+]);
+
+export const DesktopSyncCanaryStatusSchema = z.enum([
+  "disabled",
+  "prepared",
+  "verified",
+  "canary_required",
+]);
+
+export const DesktopSyncDoctorCheckSchema = z.object({
+  status: ProviderDoctorStatusSchema,
+  runtimeMode: DesktopSyncRuntimeModeSchema,
+  canaryStatus: DesktopSyncCanaryStatusSchema,
+  daemonRunning: z.boolean(),
+  socketAvailable: z.boolean(),
+  localDaemonEnabled: z.boolean(),
+  legacyOverridePresent: z.boolean(),
+  message: z.string().min(1),
+  action: z.string().min(1).optional(),
+  appVersion: z.string().min(1).optional(),
+  appBundleVersion: z.string().min(1).optional(),
+  appBuild: z.string().min(1).optional(),
+  appRestartRequired: z.boolean().optional(),
+  cliVersion: z.string().min(1).optional(),
+  daemonVersion: z.string().min(1).optional(),
+  codexHome: z.string().min(1).optional(),
+  desktopCodexHome: z.string().min(1).optional(),
+  desktopCodexHomeMatches: z.boolean().optional(),
+  desktopConnected: z.boolean().optional(),
+  relayConnected: z.boolean().optional(),
+  provider: z.string().min(1).optional(),
+  providerBaseUrl: z.string().url().optional(),
+  providerCredentialSource: z.string().min(1).optional(),
+  providerCredentialsAvailable: z.boolean().optional(),
+  degradedReason: z.string().min(1).optional(),
+});
+
 export const ProviderDoctorResponseSchema = z.object({
   ok: z.boolean(),
   checkedAt: IsoDateTimeSchema,
   providers: z.array(ProviderDoctorCheckSchema).length(AgentProviderNameSchema.options.length),
   codexRemote: CodexRemoteDoctorCheckSchema.optional(),
+  providerRealtime: CodexRealtimeDoctorCheckSchema.optional(),
+  desktopSync: DesktopSyncDoctorCheckSchema.optional(),
+  /** @deprecated Use providerRealtime. */
   codexRealtime: CodexRealtimeDoctorCheckSchema.optional(),
 });
 
@@ -980,6 +1025,8 @@ export type AgentProviderName = z.infer<typeof AgentProviderNameSchema>;
 export type ProviderDoctorCheck = z.infer<typeof ProviderDoctorCheckSchema>;
 export type CodexRemoteDoctorCheck = z.infer<typeof CodexRemoteDoctorCheckSchema>;
 export type CodexRealtimeDoctorCheck = z.infer<typeof CodexRealtimeDoctorCheckSchema>;
+export type DesktopSyncDoctorCheck = z.infer<typeof DesktopSyncDoctorCheckSchema>;
+export type DesktopSyncRuntimeMode = z.infer<typeof DesktopSyncRuntimeModeSchema>;
 export type ProviderDoctorResponse = z.infer<typeof ProviderDoctorResponseSchema>;
 export type ChatMessage = z.infer<typeof ChatMessageSchema>;
 export type ThreadSummary = z.infer<typeof ThreadSummarySchema>;
@@ -1796,6 +1843,58 @@ export function createOpenApiDocument() {
             action: { type: "string" },
           },
         },
+        CodexRealtimeDoctorCheck: {
+          type: "object",
+          required: ["status", "featureEnabled", "message"],
+          properties: {
+            status: { type: "string", enum: ProviderDoctorStatusSchema.options },
+            provider: { type: "string" },
+            baseUrl: { type: "string", format: "uri" },
+            featureEnabled: { type: "boolean", default: false },
+            message: { type: "string" },
+            action: { type: "string" },
+          },
+        },
+        DesktopSyncDoctorCheck: {
+          type: "object",
+          required: [
+            "status",
+            "runtimeMode",
+            "canaryStatus",
+            "daemonRunning",
+            "socketAvailable",
+            "localDaemonEnabled",
+            "legacyOverridePresent",
+            "message",
+          ],
+          properties: {
+            status: { type: "string", enum: ProviderDoctorStatusSchema.options },
+            runtimeMode: { type: "string", enum: DesktopSyncRuntimeModeSchema.options },
+            canaryStatus: { type: "string", enum: DesktopSyncCanaryStatusSchema.options },
+            daemonRunning: { type: "boolean" },
+            socketAvailable: { type: "boolean" },
+            localDaemonEnabled: { type: "boolean" },
+            legacyOverridePresent: { type: "boolean" },
+            message: { type: "string" },
+            action: { type: "string" },
+            appVersion: { type: "string" },
+            appBundleVersion: { type: "string" },
+            appBuild: { type: "string" },
+            appRestartRequired: { type: "boolean" },
+            cliVersion: { type: "string" },
+            daemonVersion: { type: "string" },
+            codexHome: { type: "string" },
+            desktopCodexHome: { type: "string" },
+            desktopCodexHomeMatches: { type: "boolean" },
+            desktopConnected: { type: "boolean" },
+            relayConnected: { type: "boolean" },
+            provider: { type: "string" },
+            providerBaseUrl: { type: "string", format: "uri" },
+            providerCredentialSource: { type: "string" },
+            providerCredentialsAvailable: { type: "boolean" },
+            degradedReason: { type: "string" },
+          },
+        },
         ProviderDoctorResponse: {
           type: "object",
           required: ["ok", "checkedAt", "providers"],
@@ -1809,6 +1908,9 @@ export function createOpenApiDocument() {
               items: { $ref: "#/components/schemas/ProviderDoctorCheck" },
             },
             codexRemote: { $ref: "#/components/schemas/CodexRemoteDoctorCheck" },
+            providerRealtime: { $ref: "#/components/schemas/CodexRealtimeDoctorCheck" },
+            desktopSync: { $ref: "#/components/schemas/DesktopSyncDoctorCheck" },
+            codexRealtime: { $ref: "#/components/schemas/CodexRealtimeDoctorCheck" },
           },
         },
         VersionResponse: {

@@ -66,19 +66,43 @@ const sessionStore = await createTursoPairingSessionStore(
 const preferencesStore = createFileRuntimePreferencesStore(
   process.env.CODEX_RELAY_PREFERENCES_PATH ?? (await prepareCodexRelayDataPath("preferences.json")),
 );
-const appServerMode = resolveCodexAppServerMode();
-const sharedAppServer = appServerMode === "stdio" ? undefined : new CodexAppServerClient();
-if (sharedAppServer) {
-  await sharedAppServer.initialize();
-  process.once("SIGINT", () => stopSharedAppServer(130));
-  process.once("SIGTERM", () => stopSharedAppServer(143));
-  process.once("exit", () => sharedAppServer.close());
+let appServerMode = resolveCodexAppServerMode();
+let appServer = new CodexAppServerClient();
+let appServerDegradedReason: string | undefined;
+if (appServerMode !== "stdio") {
+  try {
+    await appServer.initialize();
+  } catch (error) {
+    appServer.close();
+    appServerDegradedReason = error instanceof Error ? error.message : String(error);
+    relayDebugLog("app_server.shared_runtime.degraded", {
+      message: appServerDegradedReason,
+      requestedMode: appServerMode,
+    });
+    process.env.CODEX_RELAY_APP_SERVER_MODE = "stdio";
+    appServerMode = "stdio";
+    appServer = new CodexAppServerClient();
+  }
 }
+process.once("SIGINT", () => stopAppServer(130));
+process.once("SIGTERM", () => stopAppServer(143));
+process.once("exit", () => appServer.close());
+
+let currentServerState: Parameters<typeof writeServerState>[0] | undefined;
+appServer.onConnectionStateChange((connected) => {
+  if (!currentServerState) return;
+  currentServerState = {
+    ...currentServerState,
+    appServerConnected: connected,
+    appServerStateUpdatedAt: new Date().toISOString(),
+  };
+  void writeServerState(currentServerState);
+});
 
 serve(
   {
     fetch: createApp({
-      appServer: sharedAppServer,
+      appServer,
       hookSecret,
       pairing: {
         approvalSecret,
@@ -144,14 +168,22 @@ serve(
       serverUrls: connectUrls.length > 0 ? connectUrls : [connectUrl],
     });
 
-    void writeServerState({
+    currentServerState = {
+      appServerConnected: appServer.isConnected(),
+      appServerDegradedReason,
+      appServerMode,
+      appServerSocketPath:
+        appServerMode === "daemon" ? resolveCodexSharedAppServerSocketPath() : undefined,
+      appServerStateUpdatedAt: new Date().toISOString(),
       connectUrl,
       connectUrlCandidates,
       host: hostname,
       listenUrl,
       pairingPayload,
+      pid: process.pid,
       port: info.port,
-    });
+    };
+    void writeServerState(currentServerState);
     void writeBackgroundPid();
     if (debugLogPath) {
       logRuntimeEvent("Debug", `Writing diagnostics to ${debugLogPath}`);
@@ -184,8 +216,8 @@ serve(
   },
 );
 
-function stopSharedAppServer(exitCode: number) {
-  sharedAppServer?.close();
+function stopAppServer(exitCode: number) {
+  appServer.close();
   process.exit(exitCode);
 }
 
@@ -332,11 +364,17 @@ async function getServerIdentity(): Promise<ServerIdentity> {
 }
 
 async function writeServerState(details: {
+  appServerConnected: boolean;
+  appServerDegradedReason?: string;
+  appServerMode: "daemon" | "socket" | "stdio";
+  appServerSocketPath?: string;
+  appServerStateUpdatedAt: string;
   connectUrl: string;
   connectUrlCandidates: ConnectUrlCandidate[];
   host: string;
   listenUrl: string;
   pairingPayload: string;
+  pid: number;
   port: number;
 }) {
   const path = codexRelayDataPath("server-state.json");

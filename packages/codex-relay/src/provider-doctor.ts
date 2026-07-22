@@ -17,6 +17,7 @@ import {
   loadCodexProviderEnvironment,
   readActiveCodexProviderConfig,
 } from "./codex-provider-env.js";
+import { inspectDesktopSync, type DesktopSyncReport } from "./desktop-sync.js";
 
 const execFileAsync = promisify(execFile);
 const macosDesktopCodex = "/Applications/ChatGPT.app/Contents/Resources/codex";
@@ -32,6 +33,7 @@ export type ProviderDoctorCommandRunner = (
 ) => Promise<ProviderDoctorCommandResult>;
 
 export type ProviderDoctorOptions = {
+  desktopSync?: () => Promise<DesktopSyncReport>;
   env?: NodeJS.ProcessEnv;
   runCommand?: ProviderDoctorCommandRunner;
 };
@@ -46,19 +48,23 @@ export async function runProviderDoctor(
   const env = options.env ?? process.env;
   const runCommand =
     options.runCommand ?? ((command, args) => defaultRunCommand(command, args, env));
-  const [codex, claude, cursor] = await Promise.all([
+  const [codex, claude, cursor, desktopSync] = await Promise.all([
     doctorCodex(env, runCommand),
     doctorClaude(env, runCommand),
     doctorCursor(env, runCommand),
+    options.desktopSync?.() ?? inspectDesktopSync({ env, runCommand }),
   ]);
   const providers = [codex.provider, claude, cursor];
+  const providerRealtime = await doctorCodexRealtime(env, runCommand, codex.provider);
 
   return ProviderDoctorResponseSchema.parse({
     ok: providers.every((provider) => provider.status === "ready"),
     checkedAt: new Date().toISOString(),
     providers,
     codexRemote: codex.remote,
-    codexRealtime: await doctorCodexRealtime(env, runCommand, codex.provider),
+    providerRealtime,
+    desktopSync,
+    codexRealtime: providerRealtime,
   });
 }
 
@@ -78,7 +84,7 @@ async function doctorCodexRealtime(
     };
   }
 
-  const binary = env.CODEX_BIN?.trim() || "codex";
+  const binary = resolveDoctorCodexBinary(env);
   const features = await probeCommand(runCommand, binary, ["features", "list"]);
   const featureEnabled =
     features.ok && /^realtime_conversation\s+.+\s+true\s*$/mu.test(features.output);
@@ -116,7 +122,7 @@ async function doctorCodex(
   env: NodeJS.ProcessEnv,
   runCommand: ProviderDoctorCommandRunner,
 ): Promise<{ provider: ProviderDoctorCheck; remote: CodexRemoteDoctorCheck }> {
-  const binary = env.CODEX_BIN?.trim() || "codex";
+  const binary = resolveDoctorCodexBinary(env);
   const version = await probeCommand(runCommand, binary, ["--version"]);
   if (!version.ok) {
     const provider = unavailable(
@@ -322,8 +328,8 @@ function claudeLoggedIn(output: string) {
 
 function managedDaemonRunning(output: string) {
   try {
-    const parsed = JSON.parse(output) as { status?: unknown };
-    return parsed.status === "running";
+    const parsed = JSON.parse(output) as { appServerVersion?: unknown; status?: unknown };
+    return typeof parsed.appServerVersion === "string" && parsed.status !== "stopped";
   } catch {
     return false;
   }
@@ -422,6 +428,15 @@ function firstLine(value: string) {
     .split(/\r?\n/u)
     .map((line) => line.trim())
     .find(Boolean);
+}
+
+function resolveDoctorCodexBinary(env: NodeJS.ProcessEnv) {
+  if (env.CODEX_BIN?.trim()) {
+    return env.CODEX_BIN.trim();
+  }
+  const home = env.HOME?.trim();
+  const userBinary = home ? join(home, ".local", "bin", "codex") : undefined;
+  return userBinary && existsSync(userBinary) ? userBinary : "codex";
 }
 
 function ready(

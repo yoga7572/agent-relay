@@ -46,6 +46,7 @@ IGNORED_KEY=ignored-secret
     expect(JSON.stringify(result)).not.toContain("secret");
     expect(readActiveCodexProviderConfig({ codexHome })).toEqual({
       baseUrl: "https://proxy.test",
+      envKey: "PROXY_KEY",
       modelProvider: "proxy",
       wireApi: undefined,
     });

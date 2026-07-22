@@ -184,6 +184,16 @@ export default function SettingsScreen() {
   const rateLimitRows = visibleRateLimitRows(rateLimitsQuery.data?.buckets ?? []);
   const providerDoctorRows = providerDoctorQuery.data
     ? [
+        ...(providerDoctorQuery.data.desktopSync
+          ? [
+              {
+                ...providerDoctorQuery.data.desktopSync,
+                key: "desktop-sync",
+                label: "Desktop Sync",
+                version: providerDoctorQuery.data.desktopSync.runtimeMode,
+              },
+            ]
+          : []),
         ...providerDoctorQuery.data.providers.map((provider) => ({
           ...provider,
           key: provider.provider,
@@ -199,13 +209,17 @@ export default function SettingsScreen() {
               },
             ]
           : []),
-        ...(providerDoctorQuery.data.codexRealtime
+        ...((providerDoctorQuery.data.providerRealtime ?? providerDoctorQuery.data.codexRealtime)
           ? [
               {
-                ...providerDoctorQuery.data.codexRealtime,
-                key: "codex-realtime",
-                label: "Codex Realtime",
-                version: providerDoctorQuery.data.codexRealtime.featureEnabled
+                ...(providerDoctorQuery.data.providerRealtime ??
+                  providerDoctorQuery.data.codexRealtime!),
+                key: "provider-realtime",
+                label: "Provider Realtime",
+                version: (
+                  providerDoctorQuery.data.providerRealtime ??
+                  providerDoctorQuery.data.codexRealtime!
+                ).featureEnabled
                   ? "enabled"
                   : "disabled",
               },

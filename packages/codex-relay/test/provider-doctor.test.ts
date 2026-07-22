@@ -172,6 +172,18 @@ describe("provider doctor", () => {
       mode: 0o600,
     });
     const result = await runProviderDoctor({
+      desktopSync: async () => ({
+        canaryStatus: "verified",
+        daemonRunning: true,
+        desktopConnected: true,
+        legacyOverridePresent: false,
+        localDaemonEnabled: true,
+        message: "Desktop and Relay share the verified runtime.",
+        relayConnected: true,
+        runtimeMode: "shared_live",
+        socketAvailable: true,
+        status: "ready",
+      }),
       env: { CODEX_HOME: home, CODEX_RELAY_APP_SERVER_MODE: "daemon" },
       runCommand: healthyCommandRunner({
         "codex features list": "realtime_conversation under development true",
@@ -185,6 +197,13 @@ describe("provider doctor", () => {
       baseUrl: "https://proxy.test",
       featureEnabled: true,
       message: expect.stringContaining("HTTP 404"),
+    });
+    expect(result.providerRealtime).toEqual(result.codexRealtime);
+    expect(result.desktopSync).toMatchObject({
+      status: "ready",
+      runtimeMode: "shared_live",
+      desktopConnected: true,
+      relayConnected: true,
     });
     expect(JSON.stringify(result)).not.toContain("fixture-secret");
   });

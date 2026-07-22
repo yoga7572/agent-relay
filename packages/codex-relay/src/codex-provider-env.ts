@@ -10,6 +10,7 @@ export type CodexProviderEnvironmentResult = {
 
 export type ActiveCodexProviderConfig = {
   baseUrl?: string;
+  envKey?: string;
   modelProvider: string;
   wireApi?: string;
 };
@@ -28,6 +29,7 @@ export function readActiveCodexProviderConfig(
   return {
     modelProvider,
     baseUrl: fields.get("base_url"),
+    envKey: fields.get("env_key"),
     wireApi: fields.get("wire_api"),
   };
 }

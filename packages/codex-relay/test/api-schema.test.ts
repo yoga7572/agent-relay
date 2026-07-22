@@ -203,3 +203,44 @@ describe("push notification schemas", () => {
     });
   });
 });
+
+describe("provider doctor schemas", () => {
+  it("separates provider realtime from Desktop task sync", () => {
+    const report = apiSchema.ProviderDoctorResponseSchema.parse({
+      checkedAt: new Date().toISOString(),
+      desktopSync: {
+        canaryStatus: "verified",
+        daemonRunning: true,
+        desktopConnected: true,
+        legacyOverridePresent: false,
+        localDaemonEnabled: true,
+        message: "Shared runtime is live.",
+        relayConnected: true,
+        runtimeMode: "shared_live",
+        socketAvailable: true,
+        status: "ready",
+      },
+      ok: true,
+      providerRealtime: {
+        featureEnabled: false,
+        message: "Normal streamed turns remain available.",
+        provider: "proxy",
+        status: "unavailable",
+      },
+      providers: [
+        { message: "Ready.", provider: "codex", status: "ready" },
+        { message: "Ready.", provider: "claude", status: "ready" },
+        { message: "Ready.", provider: "cursor", status: "ready" },
+      ],
+    });
+
+    expect(report.desktopSync?.runtimeMode).toBe("shared_live");
+    expect(report.providerRealtime?.provider).toBe("proxy");
+    expect(
+      createOpenApiDocument().components.schemas.ProviderDoctorResponse.properties,
+    ).toMatchObject({
+      desktopSync: { $ref: "#/components/schemas/DesktopSyncDoctorCheck" },
+      providerRealtime: { $ref: "#/components/schemas/CodexRealtimeDoctorCheck" },
+    });
+  });
+});

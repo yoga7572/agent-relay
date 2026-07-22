@@ -13,6 +13,14 @@ import { apiPaths, type ProviderDoctorResponse } from "./api-schema.js";
 import { readRunningRelayPid } from "./background-process.js";
 import { clearLegacyCodexDesktopOverride } from "./codex-desktop.js";
 import { loadCodexProviderEnvironment } from "./codex-provider-env.js";
+import {
+  disableDesktopSync,
+  enableDesktopSync,
+  inspectDesktopSync,
+  shouldAttachDesktopSync,
+  type DesktopSyncReport,
+  verifyDesktopSync,
+} from "./desktop-sync.js";
 import { createTursoPairingSessionStore } from "./pairing-store.js";
 import { getConnectUrlGuidance } from "./pairing-url-candidates.js";
 import { runProviderDoctor } from "./provider-doctor.js";
@@ -66,6 +74,7 @@ Examples:
   ${npxCommand} --bg         Start the relay in the background
   ${npxCommand} qr           Print the current pairing QR
   ${npxCommand} doctor       Check provider CLI readiness
+  ${npxCommand} desktop-sync status Inspect Desktop shared-runtime safety
   ${npxCommand} clear        Sign out every paired mobile app
   ${npxCommand} approve CODE Approve a pending mobile pairing request`,
   )
@@ -81,6 +90,8 @@ Examples:
       process.env.CODEX_RELAY_APP_SERVER_MODE = "stdio";
     } else if (options.sharedAppServer) {
       process.env.CODEX_RELAY_APP_SERVER_MODE = "socket";
+    } else if (await shouldAttachDesktopSync()) {
+      process.env.CODEX_RELAY_APP_SERVER_MODE = "daemon";
     }
 
     if (options.bg) {
@@ -132,6 +143,51 @@ program
     }
   });
 
+const desktopSync = program
+  .command("desktop-sync")
+  .description("Manage the opt-in Codex Desktop shared runtime canary.");
+
+desktopSync
+  .command("status")
+  .description("Inspect Desktop, daemon, provider, and Relay shared-runtime state.")
+  .option("--json", "print machine-readable JSON")
+  .action(async (options) => {
+    printDesktopSyncReport(await inspectDesktopSync(), options.json);
+  });
+
+desktopSync
+  .command("enable")
+  .description("Prepare a compatible daemon and enable Desktop local-daemon mode.")
+  .option("--json", "print machine-readable JSON")
+  .action(async (options) => {
+    await enableDesktopSync();
+    const report = await inspectDesktopSync();
+    printDesktopSyncReport(report, options.json);
+    if (!options.json) {
+      console.log(
+        "Codex Desktop was not restarted. Restart it manually, then run desktop-sync verify.",
+      );
+    }
+  });
+
+desktopSync
+  .command("verify")
+  .description("Verify that Desktop and a Relay canary client share the managed daemon.")
+  .option("--json", "print machine-readable JSON")
+  .action(async (options) => {
+    await verifyDesktopSync();
+    printDesktopSyncReport(await inspectDesktopSync(), options.json);
+  });
+
+desktopSync
+  .command("disable")
+  .description("Clear shared-runtime flags without stopping the daemon or Codex Desktop.")
+  .option("--json", "print machine-readable JSON")
+  .action(async (options) => {
+    await disableDesktopSync();
+    printDesktopSyncReport(await inspectDesktopSync(), options.json);
+  });
+
 await program.parseAsync();
 
 function printProviderDoctor(report: ProviderDoctorResponse) {
@@ -160,6 +216,42 @@ function printProviderDoctor(report: ProviderDoctorResponse) {
     if (report.codexRemote.action) {
       console.log(`  Fix: ${report.codexRemote.action}`);
     }
+  }
+  if (report.providerRealtime) {
+    printDoctorRow("provider-realtime", report.providerRealtime);
+  }
+  if (report.desktopSync) {
+    printDoctorRow("desktop-sync", report.desktopSync);
+  }
+}
+
+function printDoctorRow(
+  label: string,
+  check: { action?: string; message: string; status: "ready" | "action_required" | "unavailable" },
+) {
+  const marker =
+    check.status === "ready" ? "ok" : check.status === "action_required" ? "action" : "missing";
+  console.log(`[${marker}] ${label}: ${check.message}`);
+  if (check.action) {
+    console.log(`  Fix: ${check.action}`);
+  }
+}
+
+function printDesktopSyncReport(report: DesktopSyncReport, json = false) {
+  if (json) {
+    console.log(JSON.stringify(report, null, 2));
+    return;
+  }
+  console.log(`Desktop sync: ${report.runtimeMode} (${report.canaryStatus})`);
+  console.log(report.message);
+  console.log(
+    `App=${report.appVersion ?? "missing"} daemon=${report.daemonVersion ?? "stopped"} CLI=${report.cliVersion ?? "missing"}`,
+  );
+  console.log(
+    `Desktop=${report.desktopConnected === true ? "connected" : "not connected"} Relay=${report.relayConnected === true ? "connected" : "not connected"}`,
+  );
+  if (report.action) {
+    console.log(`Next: ${report.action}`);
   }
 }
 
