@@ -5,6 +5,7 @@ import { ActivityIndicator, TextInput, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { StyleSheet } from "react-native-unistyles";
 import { WebView, type WebViewNavigation } from "react-native-webview";
+import { captureRef } from "react-native-view-shot";
 
 import { ThemedText } from "@/components/themed-text";
 import { Button } from "@/components/ui/button";
@@ -12,7 +13,8 @@ import { Icon } from "@/components/ui/icon";
 import { Text as UiText } from "@/components/ui/text";
 import { Colors, Fonts, Spacing } from "@/constants/theme";
 import { getCodexRelayServerUrl, startWorkspaceTailscaleServe } from "@/lib/codex-relay-api";
-import { hapticSelection } from "@/lib/haptics";
+import { hapticSelection, hapticSuccess, hapticWarning } from "@/lib/haptics";
+import type { WebPreviewScreenshotCapture } from "@/lib/web-preview-screenshot";
 import {
   updateWorkspacePreviewWebState,
   workspacePreviewStore$,
@@ -20,10 +22,12 @@ import {
 } from "@/state/workspace-preview-store";
 
 export const WebWorkspacePreviewTab = memo(function WebWorkspacePreviewTab({
+  onAttachScreenshot,
   serverUrl,
   workspacePath,
   webPreviewTarget,
 }: {
+  onAttachScreenshot: (capture: WebPreviewScreenshotCapture) => Promise<{ name: string }>;
   serverUrl: string;
   workspacePath?: string;
   webPreviewTarget?: WebPreviewTarget;
@@ -41,6 +45,8 @@ export const WebWorkspacePreviewTab = memo(function WebWorkspacePreviewTab({
   const initialWebUrlDraft =
     savedWebState?.isUserControlled && savedWebState.draft ? savedWebState.draft : initialWebUrl;
   const webViewRef = useRef<WebView>(null);
+  const webPreviewCaptureRef = useRef<View>(null);
+  const screenshotInFlightRef = useRef(false);
   const sourceUrlRef = useRef(initialWebUrl);
   const [webUrlDraft, setWebUrlDraft] = useState(initialWebUrlDraft);
   const [webUrl, setWebUrl] = useState(initialWebUrl);
@@ -49,6 +55,7 @@ export const WebWorkspacePreviewTab = memo(function WebWorkspacePreviewTab({
   const [tailscaleServeStatus, setTailscaleServeStatus] = useState<TailscaleServeStatus>({
     kind: "idle",
   });
+  const [screenshotStatus, setScreenshotStatus] = useState<WebScreenshotStatus>({ kind: "idle" });
   const [webNavigationState, setWebNavigationState] = useState<
     Pick<WebViewNavigation, "canGoBack" | "canGoForward" | "loading">
   >({
@@ -124,6 +131,46 @@ export const WebWorkspacePreviewTab = memo(function WebWorkspacePreviewTab({
     webViewRef.current?.reload();
   }
 
+  async function captureWebPreview() {
+    if (screenshotInFlightRef.current) {
+      return;
+    }
+    const captureTarget = webPreviewCaptureRef.current;
+    if (!captureTarget) {
+      setScreenshotStatus({ kind: "error", message: "Preview is not ready to capture." });
+      hapticWarning();
+      return;
+    }
+
+    hapticSelection();
+    screenshotInFlightRef.current = true;
+    setScreenshotStatus({ kind: "capturing" });
+    try {
+      const uri = await captureRef(captureTarget, {
+        format: "png",
+        quality: 0.9,
+        result: "tmpfile",
+      });
+      if (!uri.trim()) {
+        throw new Error("Screenshot capture returned no image.");
+      }
+      const attachment = await onAttachScreenshot({
+        sourceUrl: normalizePreviewUrl(webUrlDraft, webUrl),
+        uri,
+      });
+      setScreenshotStatus({ kind: "success", message: `Attached ${attachment.name}` });
+      hapticSuccess();
+    } catch (error) {
+      setScreenshotStatus({
+        kind: "error",
+        message: errorMessage(error, "Could not attach the web preview screenshot."),
+      });
+      hapticWarning();
+    } finally {
+      screenshotInFlightRef.current = false;
+    }
+  }
+
   async function handleStartTailscaleServe() {
     if (!tailscaleServeCandidate || tailscaleServeStatus.kind === "loading") {
       return;
@@ -193,7 +240,7 @@ export const WebWorkspacePreviewTab = memo(function WebWorkspacePreviewTab({
           </UiText>
         </Button>
       </View>
-      <View style={styles.webViewFrame}>
+      <View ref={webPreviewCaptureRef} collapsable={false} style={styles.webViewFrame}>
         <WebView
           ref={webViewRef}
           key={`${webUrl}-${webReloadKey}`}
@@ -204,7 +251,10 @@ export const WebWorkspacePreviewTab = memo(function WebWorkspacePreviewTab({
           onHttpError={(event) => {
             setWebError(`HTTP ${event.nativeEvent.statusCode}`);
           }}
-          onLoadStart={() => setWebError(null)}
+          onLoadStart={() => {
+            setWebError(null);
+            setScreenshotStatus({ kind: "idle" });
+          }}
           onNavigationStateChange={handleNavigationStateChange}
           pullToRefreshEnabled
           refreshControlLightMode={false}
@@ -316,9 +366,32 @@ export const WebWorkspacePreviewTab = memo(function WebWorkspacePreviewTab({
           icon="refresh"
           onPress={reloadWebView}
         />
+        <WebControlButton
+          accessibilityLabel="Capture web preview screenshot and attach it to the composer"
+          disabled={
+            Boolean(webError) || webNavigationState.loading || screenshotStatus.kind === "capturing"
+          }
+          icon="attach"
+          loading={screenshotStatus.kind === "capturing"}
+          onPress={() => void captureWebPreview()}
+        />
         <View style={styles.webControlsStatus}>
-          <ThemedText type="code" themeColor="textSecondary" numberOfLines={1}>
-            {webNavigationState.loading ? "Loading" : webPreviewHostLabel(webUrlDraft)}
+          <ThemedText
+            type="code"
+            themeColor="textSecondary"
+            numberOfLines={1}
+            style={
+              screenshotStatus.kind === "success"
+                ? styles.screenshotSuccess
+                : screenshotStatus.kind === "error"
+                  ? styles.screenshotError
+                  : undefined
+            }
+          >
+            {webScreenshotStatusText(
+              screenshotStatus,
+              webNavigationState.loading ? "Loading" : webPreviewHostLabel(webUrlDraft),
+            )}
           </ThemedText>
         </View>
       </View>
@@ -331,6 +404,12 @@ type TailscaleServeStatus =
   | { readonly kind: "loading" }
   | { readonly kind: "error"; readonly message: string };
 
+type WebScreenshotStatus =
+  | { readonly kind: "idle" }
+  | { readonly kind: "capturing" }
+  | { readonly kind: "success"; readonly message: string }
+  | { readonly kind: "error"; readonly message: string };
+
 type TailscaleServeCandidate = {
   readonly port: number;
   readonly url: string;
@@ -340,11 +419,13 @@ function WebControlButton({
   accessibilityLabel,
   disabled,
   icon,
+  loading,
   onPress,
 }: {
   accessibilityLabel: string;
   disabled?: boolean;
-  icon: "back" | "forward" | "refresh";
+  icon: "attach" | "back" | "forward" | "refresh";
+  loading?: boolean;
   onPress: () => void;
 }) {
   return (
@@ -358,11 +439,15 @@ function WebControlButton({
       className="rounded-md border border-border bg-secondary/80"
       style={({ pressed }) => [styles.webControlButton, pressed && !disabled && styles.pressed]}
     >
-      <Icon
-        name={icon}
-        size={15}
-        tintColor={disabled ? Colors.dark.textSecondary : Colors.dark.text}
-      />
+      {loading ? (
+        <ActivityIndicator color={Colors.dark.text} size="small" />
+      ) : (
+        <Icon
+          name={icon}
+          size={15}
+          tintColor={disabled ? Colors.dark.textSecondary : Colors.dark.text}
+        />
+      )}
     </Button>
   );
 }
@@ -392,6 +477,13 @@ function webPreviewHostLabel(value: string) {
   } catch {
     return value.trim() || "Preview";
   }
+}
+
+function webScreenshotStatusText(status: WebScreenshotStatus, fallback: string) {
+  if (status.kind === "capturing") {
+    return "Capturing and uploading screenshot";
+  }
+  return status.kind === "success" || status.kind === "error" ? status.message : fallback;
 }
 
 function tailscaleServeCandidateFromUrl(
@@ -569,6 +661,12 @@ const styles = StyleSheet.create({
     flex: 1,
     minWidth: 0,
     paddingHorizontal: Spacing.two,
+  },
+  screenshotSuccess: {
+    color: "#78B88B",
+  },
+  screenshotError: {
+    color: "#E18676",
   },
   webView: {
     backgroundColor: Colors.dark.backgroundElement,

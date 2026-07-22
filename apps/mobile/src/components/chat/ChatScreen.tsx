@@ -131,6 +131,12 @@ import {
 import { createThreadStreamCursorStore } from "@/lib/thread-stream-cursor";
 import { readCachedWorkspaceRuntimePreferences } from "@/lib/workspace-runtime-preferences-cache";
 import {
+  webPreviewScreenshotAttachment,
+  webPreviewScreenshotCapacity,
+  webPreviewScreenshotName,
+  type WebPreviewScreenshotCapture,
+} from "@/lib/web-preview-screenshot";
+import {
   appendComposerAttachments,
   chatStore$,
   clearComposerDraft,
@@ -2200,6 +2206,57 @@ export function ChatScreen({ initialPairingUrl }: ChatScreenProps = {}) {
     }
   }
 
+  async function attachWebPreviewScreenshot(capture: WebPreviewScreenshotCapture) {
+    if (isAttachingImagesRef.current) {
+      throw new Error("Another image attachment is still uploading.");
+    }
+
+    const composerThreadId = activeThreadId;
+    const capacity = webPreviewScreenshotCapacity(getComposerAttachments(composerThreadId), {
+      maxImages: MAX_IMAGE_ATTACHMENTS,
+      maxTotal: MAX_PROMPT_ATTACHMENTS,
+    });
+    if (!capacity.ok) {
+      throw new Error(capacity.message);
+    }
+
+    isAttachingImagesRef.current = true;
+    setAttachingImages(true);
+    try {
+      const capturedAt = new Date();
+      const name = webPreviewScreenshotName(capture.sourceUrl, capturedAt);
+      const uploaded = await uploadImageAttachments([
+        { mimeType: "image/png", name, uri: capture.uri },
+      ]);
+      const uploadedAttachment = uploaded.attachments[0];
+      if (!uploadedAttachment) {
+        throw new Error("Screenshot upload returned no attachment.");
+      }
+      const remainingCapacity = webPreviewScreenshotCapacity(
+        getComposerAttachments(composerThreadId),
+        {
+          maxImages: MAX_IMAGE_ATTACHMENTS,
+          maxTotal: MAX_PROMPT_ATTACHMENTS,
+        },
+      );
+      if (!remainingCapacity.ok) {
+        throw new Error(remainingCapacity.message);
+      }
+
+      const attachment = webPreviewScreenshotAttachment({
+        capture,
+        capturedAt,
+        id: `web-preview-${Date.now()}-${uploadedAttachment.path}`,
+        upload: uploadedAttachment,
+      });
+      appendComposerAttachments([attachment], composerThreadId);
+      return { name: attachment.name };
+    } finally {
+      isAttachingImagesRef.current = false;
+      setAttachingImages(false);
+    }
+  }
+
   async function attachFilesFromDevice() {
     if (isAttachingFilesRef.current) {
       return;
@@ -2809,6 +2866,7 @@ export function ChatScreen({ initialPairingUrl }: ChatScreenProps = {}) {
       markdownPreviewTarget={markdownPreviewTarget}
       webPreviewTarget={activeWebPreviewTarget}
       onClose={closeWorkspacePreview}
+      onAttachWebPreviewScreenshot={attachWebPreviewScreenshot}
       showCloseButton
       onCheckoutBranch={checkoutBranch}
       onCommitPush={commitPush}

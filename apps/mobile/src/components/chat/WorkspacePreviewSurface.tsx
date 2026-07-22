@@ -13,6 +13,7 @@ import { Icon } from "@/components/ui/icon";
 import { Text } from "@/components/ui/text";
 import { Colors, Fonts, Spacing } from "@/constants/theme";
 import { hapticSelection } from "@/lib/haptics";
+import type { WebPreviewScreenshotCapture } from "@/lib/web-preview-screenshot";
 import {
   addWorkspacePreviewTab,
   DEFAULT_WORKSPACE_PREVIEW_TABS,
@@ -87,6 +88,7 @@ export function WorkspacePreviewSurface({
   onCommitPush,
   onCreatePullRequest,
   onRefreshChanges,
+  onAttachWebPreviewScreenshot,
 }: {
   isFocused: boolean;
   isRunning: boolean;
@@ -103,6 +105,7 @@ export function WorkspacePreviewSurface({
   onCommitPush: () => Promise<void> | void;
   onCreatePullRequest: () => Promise<void> | void;
   onRefreshChanges: (options?: { staleTime?: number }) => Promise<void> | void;
+  onAttachWebPreviewScreenshot: (capture: WebPreviewScreenshotCapture) => Promise<{ name: string }>;
 }) {
   const workspaceKey = workspacePreviewKey(workspacePath);
   const previewTabs = useSelector(
@@ -308,6 +311,7 @@ export function WorkspacePreviewSurface({
                 />
               ) : tab === "web" ? (
                 <WebWorkspacePreviewTab
+                  onAttachScreenshot={onAttachWebPreviewScreenshot}
                   serverUrl={serverUrl}
                   workspacePath={workspacePath}
                   webPreviewTarget={webPreviewTarget}
