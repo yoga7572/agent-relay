@@ -127,7 +127,11 @@ export type AppServerThreadItem =
   | {
       type: "fileChange";
       id: string;
-      changes: Array<{ path: string; kind: string }>;
+      changes: Array<{
+        diff?: string;
+        kind: string | { move_path?: string | null; type: string };
+        path: string;
+      }>;
       patch?: string | null;
     }
   | { type: "mcpToolCall"; id: string; server: string; tool: string; status?: string | null }

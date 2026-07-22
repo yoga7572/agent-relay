@@ -10,7 +10,8 @@ import {
   createAppServerRuntimeEventMapper,
   createAppServerRuntimeEventProjectionState,
 } from "../src/app-server-runtime-events.js";
-import type { RuntimeEventDraft } from "../src/runtime-event-projector.js";
+import { createRelayStateStore } from "../src/relay-state-store.js";
+import { RuntimeEventProjector, type RuntimeEventDraft } from "../src/runtime-event-projector.js";
 import { appendMessageWithId } from "../src/thread-store.js";
 
 describe("app-server runtime event projection", () => {
@@ -318,6 +319,186 @@ describe("app-server runtime event projection", () => {
       ...completed,
     ].map((event) => event.eventId);
     expect(new Set(eventIds).size).toBe(eventIds.length);
+  });
+
+  it("persists and replays command, patch, MCP progress, and turn diff updates", async () => {
+    const threadId = "thread-fine-grained";
+    const turnId = "turn-fine-grained";
+    const { mapper, state } = createFixture([threadId]);
+    const store = await createRelayStateStore(":memory:");
+    const projector = new RuntimeEventProjector({ store });
+    const publish = async (notification: AppServerNotification) => {
+      const drafts = mapper.projectNotification(notification);
+      for (const draft of drafts) {
+        await projector.publish(draft);
+      }
+      return drafts;
+    };
+
+    await publish({ method: "turn/started", params: { threadId, turnId } });
+    await publish({
+      method: "item/started",
+      params: {
+        item: {
+          id: "command-live",
+          type: "commandExecution",
+          command: "printf haha",
+          status: "inProgress",
+        },
+        threadId,
+        turnId,
+      },
+    });
+    await publish({
+      method: "item/started",
+      params: {
+        item: { id: "file-live", type: "fileChange", changes: [], status: "inProgress" },
+        threadId,
+        turnId,
+      },
+    });
+    await publish({
+      method: "item/started",
+      params: {
+        item: {
+          id: "mcp-live",
+          type: "mcpToolCall",
+          server: "github",
+          tool: "search",
+          status: "inProgress",
+        },
+        threadId,
+        turnId,
+      },
+    });
+    const afterSeq = await projector.latestSeq();
+
+    const firstCommand = await publish({
+      method: "item/commandExecution/outputDelta",
+      params: { delta: "ha", itemId: "command-live", threadId, turnId },
+    });
+    const secondCommand = await publish({
+      method: "item/commandExecution/outputDelta",
+      params: { delta: "ha", itemId: "command-live", threadId, turnId },
+    });
+    await publish({
+      method: "item/fileChange/patchUpdated",
+      params: {
+        changes: [
+          {
+            diff: "@@ -1 +1 @@\n-old\n+new",
+            kind: { move_path: "src/new.ts", type: "update" },
+            path: "src/old.ts",
+          },
+        ],
+        itemId: "file-live",
+        threadId,
+        turnId,
+      },
+    });
+    await publish({
+      method: "item/mcpToolCall/progress",
+      params: { itemId: "mcp-live", message: "Searching repositories", threadId, turnId },
+    });
+    await publish({
+      method: "turn/diff/updated",
+      params: { diff: "diff --git a/src/old.ts b/src/new.ts\nfirst", threadId, turnId },
+    });
+    const finalTurnDiff = "diff --git a/src/old.ts b/src/new.ts\nfinal";
+    await publish({
+      method: "turn/diff/updated",
+      params: { diff: finalTurnDiff, threadId, turnId },
+    });
+    await publish({
+      method: "item/completed",
+      params: {
+        item: {
+          id: "command-live",
+          type: "commandExecution",
+          command: "printf haha",
+          status: "completed",
+        },
+        threadId,
+        turnId,
+      },
+    });
+    await publish({
+      method: "item/completed",
+      params: {
+        item: {
+          id: "file-live",
+          type: "fileChange",
+          changes: [{ kind: { type: "update" }, path: "src/old.ts" }],
+          status: "completed",
+        },
+        threadId,
+        turnId,
+      },
+    });
+    await publish({
+      method: "item/completed",
+      params: {
+        item: {
+          id: "mcp-live",
+          type: "mcpToolCall",
+          server: "github",
+          tool: "search",
+          status: "completed",
+        },
+        threadId,
+        turnId,
+      },
+    });
+
+    const replayed: Array<{ payload: StreamThreadRunEvent; seq: number }> = [];
+    const subscription = await projector.subscribe({
+      afterSeq,
+      onEvent: (event) => {
+        replayed.push({ payload: StreamThreadRunEventSchema.parse(event.payload), seq: event.seq });
+      },
+      threadId,
+    });
+    subscription.close();
+    projector.dispose();
+
+    expect(firstCommand[0]?.eventId).not.toBe(secondCommand[0]?.eventId);
+    const replayedSeqs = replayed.map((event) => event.seq);
+    expect(replayedSeqs).toEqual([...replayedSeqs].sort((left, right) => left - right));
+    const replayedMessages = new Map(
+      replayed.flatMap(({ payload }) =>
+        payload.type === "thread.message.created" || payload.type === "thread.message.completed"
+          ? [[payload.message.id, payload.message] as const]
+          : [],
+      ),
+    );
+    expect(replayedMessages.get("command-live")).toMatchObject({
+      details: { output: "haha", status: "completed" },
+      state: "completed",
+    });
+    expect(replayedMessages.get("file-live")).toMatchObject({
+      details: {
+        changes: [
+          {
+            diff: "@@ -1 +1 @@\n-old\n+new",
+            kind: "update",
+            movePath: "src/new.ts",
+            path: "src/old.ts",
+          },
+        ],
+        patch: finalTurnDiff,
+      },
+      state: "completed",
+    });
+    expect(replayedMessages.get("mcp-live")).toMatchObject({
+      details: { progress: "Searching repositories", status: "completed" },
+      state: "completed",
+    });
+    expect(
+      state.messagesByThreadId
+        .get(threadId)
+        ?.filter((message) => message.kind === "fileChange")
+        .map((message) => message.id),
+    ).toEqual(["file-live"]);
   });
 
   it("reuses the local user message when app-server echoes its canonical item", () => {

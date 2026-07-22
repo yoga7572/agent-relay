@@ -56,9 +56,34 @@ export function normalizeFileChanges(value: unknown[]) {
 
     const record = item as Record<string, unknown>;
     const path = firstString(record, ["path"]);
-    const kind = firstString(record, ["kind", "type"]) ?? "modified";
-    return path ? [{ path, kind }] : [];
+    if (!path) {
+      return [];
+    }
+    const rawKind = record.kind;
+    const kindRecord =
+      rawKind && typeof rawKind === "object" ? (rawKind as Record<string, unknown>) : undefined;
+    const kind =
+      firstString(kindRecord, ["type"]) ?? firstString(record, ["kind", "type"]) ?? "modified";
+    const diff = typeof record.diff === "string" ? record.diff : undefined;
+    const movePath =
+      firstString(kindRecord, ["move_path", "movePath"]) ??
+      firstString(record, ["move_path", "movePath"]);
+    return [
+      {
+        path,
+        kind,
+        ...(diff === undefined ? {} : { diff }),
+        ...(movePath ? { movePath } : {}),
+      },
+    ];
   });
+}
+
+export function fileChangePatch(changes: Array<{ diff?: string }>) {
+  const patches = changes
+    .map((change) => change.diff)
+    .filter((diff): diff is string => typeof diff === "string" && diff.length > 0);
+  return patches.length > 0 ? patches.join("\n") : undefined;
 }
 
 export type WorkspaceChangeFile = {

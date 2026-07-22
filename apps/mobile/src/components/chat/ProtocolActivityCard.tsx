@@ -645,6 +645,7 @@ function detailSections(message: ChatMessage): DetailSection[] {
       return compactSections([
         detailSection("Server", stringDetail(message, "server")),
         detailSection("Tool", stringDetail(message, "tool")),
+        detailSection("Progress", stringDetail(message, "progress")),
         detailSection("Status", stringDetail(message, "status")),
         detailSection("Raw", message.content, true),
       ]);
@@ -860,9 +861,10 @@ function exitStatus(message: ChatMessage) {
 }
 
 function toolDetail(message: ChatMessage) {
+  const progress = stringDetail(message, "progress");
   const server = stringDetail(message, "server");
   const tool = stringDetail(message, "tool");
-  return [server, tool].filter(Boolean).join(".") || firstLine(message.content);
+  return progress ?? ([server, tool].filter(Boolean).join(".") || firstLine(message.content));
 }
 
 function fileChangeLabel(message: ChatMessage) {
@@ -896,7 +898,9 @@ function fileChanges(message: ChatMessage) {
     const record = change as Record<string, unknown>;
     const path = typeof record.path === "string" ? record.path : undefined;
     const kind = typeof record.kind === "string" ? record.kind : "modified";
-    return path ? [{ kind, path }] : [];
+    const diff = typeof record.diff === "string" ? record.diff : undefined;
+    const movePath = typeof record.movePath === "string" ? record.movePath : undefined;
+    return path ? [{ diff, kind, movePath, path }] : [];
   });
 }
 
@@ -957,10 +961,12 @@ function fileChangeEntries(message: ChatMessage): FileChangeEntry[] {
     changes.map((change) => ({
       id: normalizePatchPath(change.path),
       kind: change.kind,
-      patch: changes.length === 1 ? patch : undefined,
+      patch: change.diff ?? (changes.length === 1 ? patch : undefined),
       path: change.path,
       stats:
-        patch && changes.length === 1 ? countPatchStats(patch) : { additions: 0, deletions: 0 },
+        change.diff || (patch && changes.length === 1)
+          ? countPatchStats(change.diff ?? patch ?? "")
+          : { additions: 0, deletions: 0 },
     })),
   );
 }

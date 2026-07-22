@@ -33,6 +33,7 @@ import {
   type PendingApproval,
 } from "./app-server-runs.js";
 import { apiError } from "./http-errors.js";
+import { largeTextPreview, summarizeFileChanges } from "./message-content.js";
 import type { JsonValue } from "./relay-state-store.js";
 import type { RuntimeEventDraft } from "./runtime-event-projector.js";
 import {
@@ -43,13 +44,19 @@ import {
   updateThread,
   upsertAppServerItemMessage,
 } from "./thread-store.js";
-import { firstNumber, firstString } from "./workspace-ops.js";
+import {
+  fileChangePatch,
+  firstNumber,
+  firstString,
+  normalizeFileChanges,
+} from "./workspace-ops.js";
 
 const maxRememberedSourceEvents = 20_000;
 
 type ThreadProjectionTracking = {
   activeTurnId?: string;
   assistantMessageId?: string;
+  commandOutputByItemId: Map<string, string>;
   deltaOrdinalsByItemId: Map<string, number>;
   finalizedTurnIds: Set<string>;
   lastTurnId?: string;
@@ -190,6 +197,12 @@ export function projectAppServerNotification(
       );
     case "item/agentMessage/delta":
       return projectAgentMessageDelta(state, params, threadId, turnId, tracking, sourceEventId);
+    case "item/commandExecution/outputDelta":
+      return projectCommandOutputDelta(state, params, threadId, turnId, tracking, sourceEventId);
+    case "item/fileChange/patchUpdated":
+      return projectFileChangePatch(state, params, threadId, turnId, tracking, sourceEventId);
+    case "item/mcpToolCall/progress":
+      return projectMcpToolProgress(state, params, threadId, turnId, tracking, sourceEventId);
     case "item/reasoning/summaryPartAdded":
       return projectReasoningPartAdded(state, params, threadId, turnId, tracking, sourceEventId);
     case "item/reasoning/summaryTextDelta":
@@ -205,6 +218,8 @@ export function projectAppServerNotification(
       );
     case "turn/plan/updated":
       return projectTurnPlan(state, params, threadId, turnId, tracking, sourceEventId);
+    case "turn/diff/updated":
+      return projectTurnDiff(state, params, threadId, turnId, tracking, sourceEventId);
     case "turn/aborted":
     case "turn/cancelled":
     case "turn/completed":
@@ -418,6 +433,7 @@ function projectTurnStarted(
     tracking.activeTurnId = turnId;
     tracking.lastTurnId = turnId;
     tracking.assistantMessageId = undefined;
+    tracking.commandOutputByItemId.clear();
     tracking.deltaOrdinalsByItemId.clear();
     tracking.observedInputRequest = false;
     tracking.producedTurnOutput = false;
@@ -512,6 +528,45 @@ function projectThreadItem(
       });
       tracking.reasoningPartsByItemId.delete(item.id);
     }
+  }
+  if (item.type === "commandExecution") {
+    const commandItem = item as Extract<AppServerThreadItem, { type: "commandExecution" }>;
+    const reportedOutput =
+      typeof commandItem.aggregatedOutput === "string" ? commandItem.aggregatedOutput : undefined;
+    const existingOutput = stringMessageDetail(existingMessage, "output");
+    const output = reportedOutput ?? tracking.commandOutputByItemId.get(item.id) ?? existingOutput;
+    if (output !== undefined) {
+      message = updateMessage(state.messagesByThreadId, threadId, item.id, {
+        details: largeTextDetails(message.details, "output", output),
+        state: method === "item/started" ? "streaming" : "completed",
+      });
+    } else if (method === "item/started") {
+      message = updateMessage(state.messagesByThreadId, threadId, item.id, {
+        state: "streaming",
+      });
+    }
+    if (method === "item/started") {
+      tracking.commandOutputByItemId.set(item.id, output ?? "");
+    } else {
+      tracking.commandOutputByItemId.delete(item.id);
+    }
+  }
+  if (item.type === "fileChange" && existingMessage) {
+    message = updateMessage(state.messagesByThreadId, threadId, item.id, {
+      details: mergeFileChangeDetails(existingMessage.details, message.details),
+      state: method === "item/started" ? "streaming" : "completed",
+    });
+  } else if (item.type === "fileChange" && method === "item/started") {
+    message = updateMessage(state.messagesByThreadId, threadId, item.id, {
+      state: "streaming",
+    });
+  }
+  if (item.type === "mcpToolCall") {
+    const progress = stringMessageDetail(existingMessage, "progress");
+    message = updateMessage(state.messagesByThreadId, threadId, item.id, {
+      details: progress ? { ...message.details, progress } : message.details,
+      state: method === "item/started" ? "streaming" : "completed",
+    });
   }
   if (message.role !== "user") {
     tracking.producedTurnOutput = true;
@@ -692,6 +747,194 @@ function projectAgentMessageDelta(
       sourceEventId,
       { type: "thread.message.delta", delta: normalizedDelta, messageId: itemId, threadId },
       { identity: { content: message.content, ordinal }, itemId, threadId, turnId },
+    ),
+  ];
+}
+
+function projectCommandOutputDelta(
+  state: AppServerRuntimeEventProjectionState,
+  params: Record<string, unknown> | undefined,
+  threadId: string,
+  turnId: string | undefined,
+  tracking: ThreadProjectionTracking,
+  sourceEventId: string,
+) {
+  const itemId = firstString(params, ["itemId"]);
+  const delta = typeof params?.delta === "string" ? params.delta : undefined;
+  if (!itemId || !delta) {
+    return [];
+  }
+  ensureThread(state, threadId, "running");
+  rememberActiveTurn(state, threadId, turnId, tracking);
+  const existing = state.messagesByThreadId.get(threadId)?.find((message) => message.id === itemId);
+  const previousOutput =
+    tracking.commandOutputByItemId.get(itemId) ?? stringMessageDetail(existing, "output") ?? "";
+  const output = `${previousOutput}${delta}`;
+  tracking.commandOutputByItemId.set(itemId, output);
+  const message = existing
+    ? updateMessage(state.messagesByThreadId, threadId, itemId, {
+        details: largeTextDetails(existing.details, "output", output),
+        state: "streaming",
+      })
+    : appendMessageWithId(state.messagesByThreadId, threadId, itemId, {
+        role: "tool",
+        kind: "commandExecution",
+        content: "Command output",
+        details: largeTextDetails(undefined, "output", output),
+        state: "streaming",
+        turnId,
+      });
+  const ordinal = (tracking.deltaOrdinalsByItemId.get(itemId) ?? 0) + 1;
+  tracking.deltaOrdinalsByItemId.set(itemId, ordinal);
+  tracking.producedTurnOutput = true;
+  const thread = updateThread(state.threads, state.messagesByThreadId, threadId, {
+    state: "running",
+  });
+  return [
+    runtimeEventDraft(
+      state,
+      sourceEventId,
+      { type: "thread.message.created", thread, message },
+      { identity: { ordinal, output }, itemId, threadId, turnId },
+    ),
+  ];
+}
+
+function projectFileChangePatch(
+  state: AppServerRuntimeEventProjectionState,
+  params: Record<string, unknown> | undefined,
+  threadId: string,
+  turnId: string | undefined,
+  tracking: ThreadProjectionTracking,
+  sourceEventId: string,
+) {
+  const itemId = firstString(params, ["itemId"]);
+  if (!itemId) {
+    return [];
+  }
+  const changes = normalizeFileChanges(Array.isArray(params?.changes) ? params.changes : []);
+  const patch = fileChangePatch(changes);
+  ensureThread(state, threadId, "running");
+  rememberActiveTurn(state, threadId, turnId, tracking);
+  const existing = state.messagesByThreadId.get(threadId)?.find((message) => message.id === itemId);
+  const details = fileChangeDetails(existing?.details, changes, patch);
+  const message = existing
+    ? updateMessage(state.messagesByThreadId, threadId, itemId, {
+        content: summarizeFileChanges(changes),
+        details,
+        state: existing.state === "completed" ? "completed" : "streaming",
+      })
+    : appendMessageWithId(state.messagesByThreadId, threadId, itemId, {
+        role: "tool",
+        kind: "fileChange",
+        content: summarizeFileChanges(changes),
+        details,
+        state: "streaming",
+        turnId,
+      });
+  tracking.producedTurnOutput = true;
+  const thread = updateThread(state.threads, state.messagesByThreadId, threadId, {
+    state: "running",
+  });
+  return [
+    runtimeEventDraft(
+      state,
+      sourceEventId,
+      { type: "thread.message.created", thread, message },
+      { identity: { changes, patch }, itemId, threadId, turnId },
+    ),
+  ];
+}
+
+function projectMcpToolProgress(
+  state: AppServerRuntimeEventProjectionState,
+  params: Record<string, unknown> | undefined,
+  threadId: string,
+  turnId: string | undefined,
+  tracking: ThreadProjectionTracking,
+  sourceEventId: string,
+) {
+  const itemId = firstString(params, ["itemId"]);
+  const progress = firstString(params, ["message"]);
+  if (!itemId || !progress) {
+    return [];
+  }
+  ensureThread(state, threadId, "running");
+  rememberActiveTurn(state, threadId, turnId, tracking);
+  const existing = state.messagesByThreadId.get(threadId)?.find((message) => message.id === itemId);
+  const message = existing
+    ? updateMessage(state.messagesByThreadId, threadId, itemId, {
+        details: { ...existing.details, progress },
+        state: existing.state === "completed" ? "completed" : "streaming",
+      })
+    : appendMessageWithId(state.messagesByThreadId, threadId, itemId, {
+        role: "tool",
+        kind: "toolActivity",
+        content: "MCP tool call",
+        details: { progress },
+        state: "streaming",
+        turnId,
+      });
+  tracking.producedTurnOutput = true;
+  const thread = updateThread(state.threads, state.messagesByThreadId, threadId, {
+    state: "running",
+  });
+  return [
+    runtimeEventDraft(
+      state,
+      sourceEventId,
+      { type: "thread.message.created", thread, message },
+      { identity: progress, itemId, threadId, turnId },
+    ),
+  ];
+}
+
+function projectTurnDiff(
+  state: AppServerRuntimeEventProjectionState,
+  params: Record<string, unknown> | undefined,
+  threadId: string,
+  turnId: string | undefined,
+  tracking: ThreadProjectionTracking,
+  sourceEventId: string,
+) {
+  const diff = typeof params?.diff === "string" ? params.diff : undefined;
+  if (diff === undefined || !turnId) {
+    return [];
+  }
+  ensureThread(state, threadId, "running");
+  rememberActiveTurn(state, threadId, turnId, tracking);
+  const messages = state.messagesByThreadId.get(threadId) ?? [];
+  const existing = [...messages]
+    .reverse()
+    .find((message) => message.turnId === turnId && message.kind === "fileChange");
+  if (!existing && !diff) {
+    return [];
+  }
+  const messageId = existing?.id ?? `turn-diff-${turnId}`;
+  const details = largeTextDetails(existing?.details, "patch", diff);
+  const message = existing
+    ? updateMessage(state.messagesByThreadId, threadId, messageId, {
+        details,
+        state: existing.state === "completed" ? "completed" : "streaming",
+      })
+    : appendMessageWithId(state.messagesByThreadId, threadId, messageId, {
+        role: "tool",
+        kind: "fileChange",
+        content: "Files changed",
+        details: { ...details, changes: [] },
+        state: "streaming",
+        turnId,
+      });
+  tracking.producedTurnOutput = true;
+  const thread = updateThread(state.threads, state.messagesByThreadId, threadId, {
+    state: "running",
+  });
+  return [
+    runtimeEventDraft(
+      state,
+      sourceEventId,
+      { type: "thread.message.created", thread, message },
+      { identity: diff, itemId: message.id, threadId, turnId },
     ),
   ];
 }
@@ -927,6 +1170,7 @@ function sourceIdentityParams(method: string, value: unknown): unknown {
     case "item/completed":
       return { item: params.item };
     case "item/agentMessage/delta":
+    case "item/commandExecution/outputDelta":
     case "item/reasoning/summaryTextDelta":
     case "item/reasoning/textDelta":
       return {
@@ -955,6 +1199,7 @@ function canonicalNotificationMethod(method: string) {
 function isTextDeltaNotification(method: string) {
   return (
     method === "item/agentMessage/delta" ||
+    method === "item/commandExecution/outputDelta" ||
     method === "item/reasoning/summaryTextDelta" ||
     method === "item/reasoning/textDelta"
   );
@@ -994,9 +1239,13 @@ function shouldRememberNotification(method: string) {
     method === "item/started" ||
     method === "item/completed" ||
     method === "item/agentMessage/delta" ||
+    method === "item/commandExecution/outputDelta" ||
+    method === "item/fileChange/patchUpdated" ||
+    method === "item/mcpToolCall/progress" ||
     method === "item/reasoning/summaryPartAdded" ||
     method === "item/reasoning/summaryTextDelta" ||
     method === "item/reasoning/textDelta" ||
+    method === "turn/diff/updated" ||
     method === "turn/plan/updated" ||
     method === "turn/aborted" ||
     method === "turn/cancelled" ||
@@ -1026,6 +1275,7 @@ function threadTracking(state: AppServerRuntimeEventProjectionState, threadId: s
   }
   const tracking: ThreadProjectionTracking = {
     activeTurnId: state.activeTurnIdsByThreadId.get(threadId),
+    commandOutputByItemId: new Map(),
     deltaOrdinalsByItemId: new Map(),
     finalizedTurnIds: new Set(),
     observedInputRequest: false,
@@ -1062,6 +1312,7 @@ function finishTurnTracking(
   if (!terminalTurnId || tracking.activeTurnId === terminalTurnId) {
     tracking.activeTurnId = undefined;
     tracking.assistantMessageId = undefined;
+    tracking.commandOutputByItemId.clear();
     tracking.observedInputRequest = false;
     tracking.producedTurnOutput = false;
     tracking.reasoningPartsByItemId.clear();
@@ -1169,6 +1420,67 @@ function reasoningDetailsWithDelta(
   }
   parts[partIndex] = `${parts[partIndex] ?? ""}${delta}`;
   return { ...details, [partKind]: parts };
+}
+
+function stringMessageDetail(message: ChatMessage | undefined, key: string) {
+  return stringDetailValue(message?.details, key);
+}
+
+function stringDetailValue(details: ChatMessage["details"], key: string) {
+  const value = details?.[key];
+  return typeof value === "string" ? value : undefined;
+}
+
+function largeTextDetails(
+  details: ChatMessage["details"],
+  field: "output" | "patch",
+  value: string | undefined,
+) {
+  const preview = largeTextPreview(value);
+  return {
+    ...details,
+    [field]: preview?.text,
+    [`${field}OriginalLength`]: preview?.originalLength,
+    [`${field}Truncated`]: preview?.truncated,
+  };
+}
+
+function fileChangeDetails(
+  existingDetails: ChatMessage["details"],
+  changes: ReturnType<typeof normalizeFileChanges>,
+  patch: string | undefined,
+) {
+  return {
+    ...largeTextDetails(existingDetails, "patch", patch),
+    changes,
+  };
+}
+
+function mergeFileChangeDetails(
+  liveDetails: ChatMessage["details"],
+  completedDetails: ChatMessage["details"],
+) {
+  const liveChanges = normalizeFileChanges(
+    Array.isArray(liveDetails?.changes) ? liveDetails.changes : [],
+  );
+  const completedChanges = normalizeFileChanges(
+    Array.isArray(completedDetails?.changes) ? completedDetails.changes : [],
+  );
+  const liveByPath = new Map(liveChanges.map((change) => [change.path, change]));
+  const changes =
+    completedChanges.length > 0
+      ? completedChanges.map((change) => ({ ...liveByPath.get(change.path), ...change }))
+      : liveChanges;
+  const completedPatch = stringDetailValue(completedDetails, "patch");
+  if (completedPatch !== undefined) {
+    return { ...liveDetails, ...completedDetails, changes };
+  }
+  const livePatch = stringDetailValue(liveDetails, "patch") ?? fileChangePatch(changes);
+  return {
+    ...completedDetails,
+    ...largeTextDetails(liveDetails, "patch", livePatch),
+    changes,
+  };
 }
 
 function isAppServerThreadItem(value: unknown): value is AppServerThreadItem {

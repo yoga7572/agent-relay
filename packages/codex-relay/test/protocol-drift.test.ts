@@ -49,9 +49,12 @@ const SENT_REQUEST_METHODS = [
 const CONSUMED_SERVER_METHODS = [
   "account/rateLimits/updated",
   "item/agentMessage/delta",
+  "item/commandExecution/outputDelta",
   "item/commandExecution/requestApproval",
   "item/completed",
+  "item/fileChange/patchUpdated",
   "item/fileChange/requestApproval",
+  "item/mcpToolCall/progress",
   "item/permissions/requestApproval",
   "item/reasoning/summaryPartAdded",
   "item/reasoning/summaryTextDelta",
@@ -62,6 +65,7 @@ const CONSUMED_SERVER_METHODS = [
   "thread/goal/updated",
   "thread/status/changed",
   "turn/completed",
+  "turn/diff/updated",
   "turn/plan/updated",
   "turn/started",
 ] as const;

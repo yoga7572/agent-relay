@@ -35,7 +35,13 @@ import {
   preview,
   summarizeFileChanges,
 } from "./message-content.js";
-import { firstNumber, firstString, normalizeFileChanges, stringArray } from "./workspace-ops.js";
+import {
+  fileChangePatch,
+  firstNumber,
+  firstString,
+  normalizeFileChanges,
+  stringArray,
+} from "./workspace-ops.js";
 
 type ThreadMetadata = ThreadSummary;
 
@@ -264,8 +270,8 @@ export function mapAppServerItem(threadId: string, turn: AppServerTurn, item: Ap
     }
     case "fileChange": {
       const fileItem = item as Extract<AppServerThreadItem, { type: "fileChange" }>;
-      const changes = fileItem.changes ?? [];
-      const patchPreview = largeTextPreview(fileItem.patch);
+      const changes = normalizeFileChanges(fileItem.changes ?? []);
+      const patchPreview = largeTextPreview(fileItem.patch ?? fileChangePatch(changes));
       return ChatMessageSchema.parse({
         ...base,
         role: "tool",
