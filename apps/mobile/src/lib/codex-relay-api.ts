@@ -117,7 +117,13 @@ import {
   decryptResponsePayload,
   encryptRequestPayload,
 } from "./secure-transport";
+import { createClientUserMessageId } from "./client-user-message-id";
 import { startPairingTrialIfNeeded } from "./pairing-trial";
+import {
+  parseThreadPresenceResponse,
+  type ThreadPresenceHeartbeatRequest,
+  type ThreadPresenceResponse,
+} from "./thread-presence";
 import {
   createThreadRunSseDispatcher,
   parseThreadRunStreamPayload,
@@ -180,6 +186,10 @@ export type ThreadDetailWithStreamCursor = ThreadDetailResponse & ThreadStreamSn
 
 type StreamThreadRunRequestWithCursor = StreamThreadRunRequest & {
   afterSeq?: number;
+};
+
+export type ThreadInputRequest = RunThreadRequest & {
+  clientUserMessageId: string;
 };
 
 type ThreadRunStreamHandlers = {
@@ -1422,7 +1432,7 @@ export async function uploadImageAttachments(
 
 export async function submitThreadInput(
   threadId: string,
-  body: RunThreadRequest,
+  body: ThreadInputRequest,
 ): Promise<SubmitThreadInputResponse> {
   return request(
     apiPaths.threadInput(threadId),
@@ -1431,6 +1441,38 @@ export async function submitThreadInput(
       body: encryptRequestPayload(body),
     },
     SubmitThreadInputResponseSchema.parse,
+  );
+}
+
+export async function heartbeatThreadPresence(
+  threadId: string,
+  body: ThreadPresenceHeartbeatRequest,
+): Promise<ThreadPresenceResponse> {
+  return request(
+    threadPresencePath(threadId),
+    {
+      method: "POST",
+      body: encryptRequestPayload(body),
+    },
+    parseThreadPresenceResponse,
+  );
+}
+
+export async function getThreadPresence(threadId: string): Promise<ThreadPresenceResponse> {
+  return request(threadPresencePath(threadId), undefined, parseThreadPresenceResponse);
+}
+
+export async function clearThreadPresence(
+  threadId: string,
+  clientId = getClientSessionId(),
+): Promise<ThreadPresenceResponse> {
+  return request(
+    threadPresencePath(threadId),
+    {
+      method: "DELETE",
+      body: encryptRequestPayload({ clientId }),
+    },
+    parseThreadPresenceResponse,
   );
 }
 
@@ -1563,20 +1605,13 @@ export function getClientSessionId() {
     return existing;
   }
 
-  const next = createUuidV4();
+  const next = createClientUserMessageId();
   storage.set(clientSessionIdStorageKey, next);
   return next;
 }
 
-function createUuidV4() {
-  const bytes = new Uint8Array(16);
-  globalThis.crypto.getRandomValues(bytes);
-  bytes[6] = (bytes[6] & 0x0f) | 0x40;
-  bytes[8] = (bytes[8] & 0x3f) | 0x80;
-  const hex = Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0"));
-  return `${hex.slice(0, 4).join("")}-${hex.slice(4, 6).join("")}-${hex
-    .slice(6, 8)
-    .join("")}-${hex.slice(8, 10).join("")}-${hex.slice(10, 16).join("")}`;
+function threadPresencePath(threadId: string) {
+  return `/v1/threads/${encodeURIComponent(threadId)}/presence`;
 }
 
 function authorizationHeader() {

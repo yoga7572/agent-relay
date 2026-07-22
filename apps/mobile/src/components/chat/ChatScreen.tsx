@@ -52,10 +52,14 @@ import { ThemedText } from "@/components/themed-text";
 import { AppToast } from "@/components/ui/toast";
 import { Colors, Fonts, Spacing } from "@/constants/theme";
 import { activeThreadAfterRefresh } from "@/lib/active-thread-selection";
+import { getActiveTurnBehavior } from "@/lib/active-turn-behavior";
 import { pairingRecoveryToastMessage } from "@/lib/connection-error-toast";
 import {
+  clearThreadPresence,
   getCodexRelayServerUrl,
+  getClientSessionId,
   hasCodexRelaySession,
+  heartbeatThreadPresence,
   interruptThreadRun,
   isPairingQrPayloadError,
   listSkills,
@@ -67,6 +71,7 @@ import {
   uploadImageAttachments,
   type ThreadStreamEventMetadata,
 } from "@/lib/codex-relay-api";
+import { createClientUserMessageId } from "@/lib/client-user-message-id";
 import {
   hapticLightImpact,
   hapticMediumImpact,
@@ -110,7 +115,12 @@ import {
 } from "@/lib/server-state";
 import { recordSuccessfulAiConversationForReviewPrompt } from "@/lib/store-review-prompt";
 import { threadLiveSyncPresentation } from "@/lib/thread-live-sync";
-import { concurrentTurnMessage } from "@/lib/thread-presence";
+import {
+  concurrentTurnMessage,
+  createThreadPresenceHeartbeat,
+  type ThreadPresence,
+  type ThreadPresenceHeartbeatController,
+} from "@/lib/thread-presence";
 import { completeThreadRunSession, handleThreadRunStreamEvent } from "@/lib/thread-run-stream";
 import { createThreadStreamCursorStore } from "@/lib/thread-stream-cursor";
 import { readCachedWorkspaceRuntimePreferences } from "@/lib/workspace-runtime-preferences-cache";
@@ -415,6 +425,11 @@ export function ChatScreen({ initialPairingUrl }: ChatScreenProps = {}) {
   const streamGenerationRef = useRef(0);
   const streamCursorReseedRef = useRef(new Set<string>());
   const threadStatusPollRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const threadPresenceHeartbeatRef = useRef<ThreadPresenceHeartbeatController | undefined>(
+    undefined,
+  );
+  const [activeThreadPresence, setActiveThreadPresence] = useState<ThreadPresence[]>([]);
+  const screenFocusedRef = useRef(true);
   const activeThreadId = useSelector(() => chatStore$.activeThreadId.get());
   const connection = useSelector(() => chatStore$.connection.get());
   const error = useSelector(() => chatStore$.error.get());
@@ -570,9 +585,75 @@ export function ChatScreen({ initialPairingUrl }: ChatScreenProps = {}) {
   const pendingInputRequest = activeThreadDetailQuery.data?.pendingInputRequests?.[0];
   const isRunning = activeThread?.state === "running";
   const concurrentTurnWarning = concurrentTurnMessage(activeThread);
+  const otherClientPresence = activeThreadPresence.find(
+    (presence): presence is Extract<ThreadPresence, { evidence: "client_heartbeat" }> =>
+      presence.evidence === "client_heartbeat",
+  );
+  const desktopRuntimeConnected = activeThreadPresence.some(
+    (presence) => presence.evidence === "runtime_connected",
+  );
+  const presenceNotice = otherClientPresence
+    ? otherClientPresence.state === "composing"
+      ? "Another paired client is composing in this task."
+      : otherClientPresence.state === "viewing"
+        ? "Another paired client is viewing this task."
+        : "Another paired client has this task open in the background."
+    : desktopRuntimeConnected
+      ? "Desktop Sync Canary verified this shared runtime."
+      : undefined;
   const [webPreviewTargetsByThreadId, setWebPreviewTargetsByThreadId] = useState<
     Record<string, WebPreviewTarget | undefined>
   >({});
+
+  useEffect(() => {
+    threadPresenceHeartbeatRef.current?.stop();
+    threadPresenceHeartbeatRef.current = undefined;
+    setActiveThreadPresence([]);
+    if (!activeThreadId || !hasPairedSession || connection !== "connected") {
+      return undefined;
+    }
+
+    const clientId = getClientSessionId();
+    let disposed = false;
+    const heartbeat = createThreadPresenceHeartbeat({
+      readPresence() {
+        const isBackground = AppState.currentState !== "active" || !screenFocusedRef.current;
+        const isComposing =
+          !isBackground &&
+          (Boolean(getComposerDraft(activeThreadId).trim()) ||
+            getComposerAttachments(activeThreadId).length > 0 ||
+            getComposerSkills(activeThreadId).length > 0);
+        const lastConfirmedSeq = threadStreamCursor.get(activeThreadId)?.lastSeq;
+        return {
+          clientId,
+          ...(lastConfirmedSeq === undefined ? {} : { lastConfirmedSeq }),
+          state: isBackground ? "background" : isComposing ? "composing" : "viewing",
+          threadId: activeThreadId,
+        };
+      },
+      async send({ threadId, ...presence }) {
+        const response = await heartbeatThreadPresence(threadId, presence);
+        if (!disposed) {
+          setActiveThreadPresence(
+            response.presence.filter((item) => item.clientId !== response.selfClientId),
+          );
+        }
+        return response;
+      },
+    });
+    threadPresenceHeartbeatRef.current = heartbeat;
+    void heartbeat.start();
+
+    return () => {
+      disposed = true;
+      heartbeat.stop();
+      if (threadPresenceHeartbeatRef.current === heartbeat) {
+        threadPresenceHeartbeatRef.current = undefined;
+      }
+      void clearThreadPresence(activeThreadId, clientId).catch(() => undefined);
+    };
+  }, [activeThreadId, connection, hasPairedSession, threadStreamCursor]);
+
   const activeWebPreviewTarget = activeThreadId
     ? webPreviewTargetsByThreadId[activeThreadId]
     : undefined;
@@ -1336,8 +1417,12 @@ export function ChatScreen({ initialPairingUrl }: ChatScreenProps = {}) {
 
   useFocusEffect(
     useCallback(() => {
+      screenFocusedRef.current = true;
+      void threadPresenceHeartbeatRef.current?.pulse();
       void refresh();
       return () => {
+        screenFocusedRef.current = false;
+        void threadPresenceHeartbeatRef.current?.pulse();
         detachCurrentStream();
       };
     }, [detachCurrentStream, refresh]),
@@ -1348,6 +1433,7 @@ export function ChatScreen({ initialPairingUrl }: ChatScreenProps = {}) {
     const appStateListener = AppState.addEventListener("change", (nextAppState) => {
       const wasInactive = previousAppState !== "active";
       previousAppState = nextAppState;
+      void threadPresenceHeartbeatRef.current?.pulse();
 
       if (nextAppState === "active") {
         if (wasInactive) {
@@ -1640,6 +1726,8 @@ export function ChatScreen({ initialPairingUrl }: ChatScreenProps = {}) {
     const requestAttachments = promptAttachmentsForRequest(pendingAttachments);
     const requestSkills = promptSkillsForRequestFromPrompt(textPrompt, pendingSkills, skills);
     const prompt = promptMarkdownWithSkills(textPrompt || fallbackPrompt, requestSkills);
+    const activeBehavior = getActiveTurnBehavior();
+    const clientUserMessageId = createClientUserMessageId();
     const runPreferences = currentRuntimePreferences();
     if (isDraftPrompt) {
       clearComposerDraft(composerThreadId);
@@ -1658,7 +1746,9 @@ export function ChatScreen({ initialPairingUrl }: ChatScreenProps = {}) {
         const response = await submitThreadInputMutation.mutateAsync({
           threadId: activeThreadId,
           body: {
+            activeBehavior,
             attachments: requestAttachments,
+            clientUserMessageId,
             prompt,
             skills: requestSkills,
             model: runPreferences.model,
@@ -1668,11 +1758,23 @@ export function ChatScreen({ initialPairingUrl }: ChatScreenProps = {}) {
             collaborationMode: requestCollaborationMode,
           },
         });
+        if (response.acceptedAs === "read_only") {
+          setComposerDraft(textPrompt, composerThreadId);
+          setComposerAttachments(pendingAttachments, composerThreadId);
+          setComposerSkills(pendingSkills, composerThreadId);
+          hapticWarning();
+          Alert.alert(
+            "Desktop task is read-only",
+            "Verify Desktop Sync Canary on the Mac before sending from mobile.",
+          );
+          setConnection("connected");
+          return;
+        }
         const current =
           queryClient.getQueryData<Awaited<ReturnType<typeof serverStateQueryFns.queuedInputs>>>(
             serverStateKeys.queuedInputs(activeThreadId),
           )?.inputs ?? [];
-        {
+        if (response.acceptedAs === "queued") {
           const next = [
             ...current,
             response.input ?? {
@@ -1685,6 +1787,8 @@ export function ChatScreen({ initialPairingUrl }: ChatScreenProps = {}) {
           const extra = next.length - response.queueLength;
           const visibleQueue = extra > 0 ? next.slice(extra) : next;
           setQueuedInputsState(queryClient, activeThreadId, visibleQueue, response.queueLength);
+        } else {
+          setQueuedInputsState(queryClient, activeThreadId, current, response.queueLength);
         }
         setConnection("connected");
         if (!activeStreamRef.current && activeThread?.source === "app") {
@@ -1702,6 +1806,8 @@ export function ChatScreen({ initialPairingUrl }: ChatScreenProps = {}) {
 
     await startPromptRun({
       attachments: requestAttachments,
+      activeBehavior,
+      clientUserMessageId,
       collaborationMode: requestCollaborationMode,
       prompt,
       restoreDraftOnFailure: isDraftPrompt,
@@ -1714,7 +1820,9 @@ export function ChatScreen({ initialPairingUrl }: ChatScreenProps = {}) {
   }
 
   async function startPromptRun(input: {
+    activeBehavior: "queue" | "steer";
     attachments: ApiPromptAttachment[];
+    clientUserMessageId: string;
     collaborationMode: ThreadCollaborationMode;
     prompt: string;
     restoreAttachments?: LocalPromptAttachment[];
@@ -1771,8 +1879,10 @@ export function ChatScreen({ initialPairingUrl }: ChatScreenProps = {}) {
       const closeRunStream = streamThreadRun(
         runThreadId,
         {
+          activeBehavior: input.activeBehavior,
           ...(afterSeq === undefined ? {} : { afterSeq }),
           attachments: input.attachments,
+          clientUserMessageId: input.clientUserMessageId,
           prompt: input.prompt,
           skills: input.skills,
           model: runPreferences.model,
@@ -2454,6 +2564,16 @@ export function ChatScreen({ initialPairingUrl }: ChatScreenProps = {}) {
               </ThemedText>
               <ThemedText type="small" themeColor="textSecondary">
                 {concurrentTurnWarning}
+              </ThemedText>
+            </View>
+          ) : null}
+          {presenceNotice ? (
+            <View accessibilityRole="summary" style={styles.concurrentTurnBanner}>
+              <ThemedText type="smallBold" style={styles.concurrentTurnTitle}>
+                {otherClientPresence ? "Cross-client presence" : "Shared runtime"}
+              </ThemedText>
+              <ThemedText type="small" themeColor="textSecondary">
+                {presenceNotice}
               </ThemedText>
             </View>
           ) : null}

@@ -819,8 +819,12 @@ export const DeleteThreadResponseSchema = z.object({
   deletedThreadId: z.string().min(1),
 });
 
+export const ActiveTurnBehaviorSchema = z.enum(["queue", "steer"]);
+
 export const RunThreadRequestSchema = z
   .object({
+    activeBehavior: ActiveTurnBehaviorSchema.optional(),
+    clientUserMessageId: z.string().trim().min(1).optional(),
     prompt: z.string().trim().min(1),
   })
   .merge(PromptContextInputSchema)
@@ -832,6 +836,7 @@ export const StreamThreadRunRequestSchema = RunThreadRequestSchema.extend({
 }).or(
   ThreadRunOptionsSchema.partial()
     .extend({
+      activeBehavior: ActiveTurnBehaviorSchema.optional(),
       afterSeq: z.number().int().nonnegative().optional(),
       clientUserMessageId: z.string().trim().min(1).optional(),
       prompt: z.string().trim().min(1).optional(),
@@ -864,13 +869,37 @@ export const ImageAttachmentUploadResponseSchema = z.object({
 
 export const QueuedThreadInputSchema = z.object({
   attachments: PromptContextSchema.shape.attachments,
+  acceptedAs: z.enum(["start", "steering", "queued", "read_only"]).optional(),
+  clientUserMessageId: z.string().min(1).optional(),
+  createdAt: z.number().int().nonnegative().optional(),
+  error: z.string().min(1).optional(),
   id: z.string().min(1),
+  originClientId: z.string().min(1).optional(),
   prompt: z.string().min(1),
+  runtimeId: z.string().min(1).optional(),
   skills: PromptContextSchema.shape.skills,
+  status: z
+    .enum([
+      "accepted",
+      "cancelled",
+      "claimed",
+      "completed",
+      "expired",
+      "failed",
+      "pending",
+      "processing",
+      "queued",
+      "read_only",
+      "started",
+      "steering",
+    ])
+    .optional(),
+  turnId: z.string().min(1).optional(),
+  updatedAt: z.number().int().nonnegative().optional(),
 });
 
 export const SubmitThreadInputResponseSchema = z.object({
-  acceptedAs: z.enum(["steering", "queued"]),
+  acceptedAs: z.enum(["start", "steering", "queued", "read_only"]),
   input: QueuedThreadInputSchema.optional(),
   queueLength: z.number().int().nonnegative(),
   thread: ThreadSummarySchema,
@@ -904,6 +933,29 @@ export const InterruptThreadRunResponseSchema = z.object({
 export const ListQueuedThreadInputsResponseSchema = z.object({
   inputs: z.array(QueuedThreadInputSchema),
   queueLength: z.number().int().nonnegative(),
+});
+
+export const ThreadPresenceStateSchema = z.enum(["viewing", "composing", "background"]);
+export const ThreadPresenceHeartbeatRequestSchema = z.object({
+  clientId: z.string().trim().min(1),
+  state: ThreadPresenceStateSchema,
+  lastConfirmedSeq: z.number().int().nonnegative().optional(),
+});
+export const ThreadPresenceRemoveRequestSchema = z.object({
+  clientId: z.string().trim().min(1),
+});
+export const ThreadPresenceSchema = z.object({
+  clientId: z.string().min(1),
+  threadId: z.string().min(1),
+  evidence: z.enum(["client_heartbeat", "runtime_connected"]),
+  state: ThreadPresenceStateSchema.optional(),
+  lastConfirmedSeq: z.number().int().nonnegative().optional(),
+  lastHeartbeatAtMs: z.number().int().nonnegative(),
+  expiresAtMs: z.number().int().nonnegative(),
+});
+export const ThreadPresenceResponseSchema = z.object({
+  presence: z.array(ThreadPresenceSchema),
+  selfClientId: z.string().min(1).optional(),
 });
 
 export const ApprovalDecisionSchema = z.enum(["approve", "approve-for-session", "deny", "cancel"]);
@@ -1106,11 +1158,17 @@ export type StreamThreadRunRequest = z.infer<typeof StreamThreadRunRequestSchema
 export type RunThreadResponse = z.infer<typeof RunThreadResponseSchema>;
 export type ImageAttachmentUploadResponse = z.infer<typeof ImageAttachmentUploadResponseSchema>;
 export type QueuedThreadInput = z.infer<typeof QueuedThreadInputSchema>;
+export type ActiveTurnBehavior = z.infer<typeof ActiveTurnBehaviorSchema>;
 export type SubmitThreadInputResponse = z.infer<typeof SubmitThreadInputResponseSchema>;
 export type QueuedThreadInputActionResponse = z.infer<typeof QueuedThreadInputActionResponseSchema>;
 export type UpdateThreadGoalRequest = z.infer<typeof UpdateThreadGoalRequestSchema>;
 export type InterruptThreadRunResponse = z.infer<typeof InterruptThreadRunResponseSchema>;
 export type ListQueuedThreadInputsResponse = z.infer<typeof ListQueuedThreadInputsResponseSchema>;
+export type ThreadPresenceState = z.infer<typeof ThreadPresenceStateSchema>;
+export type ThreadPresenceHeartbeatRequest = z.infer<typeof ThreadPresenceHeartbeatRequestSchema>;
+export type ThreadPresenceRemoveRequest = z.infer<typeof ThreadPresenceRemoveRequestSchema>;
+export type ThreadPresence = z.infer<typeof ThreadPresenceSchema>;
+export type ThreadPresenceResponse = z.infer<typeof ThreadPresenceResponseSchema>;
 export type ApprovalDecision = z.infer<typeof ApprovalDecisionSchema>;
 export type ResolveApprovalRequest = z.infer<typeof ResolveApprovalRequestSchema>;
 export type ResolveApprovalResponse = z.infer<typeof ResolveApprovalResponseSchema>;
@@ -2267,6 +2325,7 @@ export function createOpenApiDocument() {
           type: "object",
           required: ["prompt"],
           properties: {
+            activeBehavior: { type: "string", enum: ["queue", "steer"] },
             attachments: {
               type: "array",
               maxItems: 6,
@@ -2284,6 +2343,7 @@ export function createOpenApiDocument() {
         StreamThreadRunRequest: {
           type: "object",
           properties: {
+            activeBehavior: { type: "string", enum: ["queue", "steer"] },
             afterSeq: { type: "integer", minimum: 0 },
             clientUserMessageId: { type: "string" },
             attachments: {
@@ -2313,7 +2373,10 @@ export function createOpenApiDocument() {
           type: "object",
           required: ["acceptedAs", "queueLength", "thread"],
           properties: {
-            acceptedAs: { type: "string", enum: ["steering", "queued"] },
+            acceptedAs: {
+              type: "string",
+              enum: ["start", "steering", "queued", "read_only"],
+            },
             input: { $ref: "#/components/schemas/QueuedThreadInput" },
             queueLength: { type: "integer", minimum: 0 },
             thread: { $ref: "#/components/schemas/ThreadSummary" },
@@ -2323,18 +2386,30 @@ export function createOpenApiDocument() {
           type: "object",
           required: ["attachments", "id", "prompt", "skills"],
           properties: {
+            acceptedAs: {
+              type: "string",
+              enum: ["start", "steering", "queued", "read_only"],
+            },
             attachments: {
               type: "array",
               maxItems: 6,
               items: { $ref: "#/components/schemas/PromptAttachment" },
             },
             id: { type: "string" },
+            clientUserMessageId: { type: "string" },
+            createdAt: { type: "integer", minimum: 0 },
+            error: { type: "string" },
+            originClientId: { type: "string" },
             prompt: { type: "string" },
+            runtimeId: { type: "string" },
             skills: {
               type: "array",
               maxItems: 12,
               items: { $ref: "#/components/schemas/PromptSkill" },
             },
+            status: { type: "string" },
+            turnId: { type: "string" },
+            updatedAt: { type: "integer", minimum: 0 },
           },
         },
         QueuedThreadInputActionResponse: {

@@ -27,6 +27,7 @@ import {
   PairRequestSchema,
   PairResponseSchema,
   PushNotificationSettingsResponseSchema,
+  QueuedThreadInputSchema,
   QueuedThreadInputActionResponseSchema,
   RateLimitsResponseSchema,
   KnownReasoningEffortSchema,
@@ -52,6 +53,9 @@ import {
   ThreadMessageDetailFieldSchema,
   ThreadMessageDetailResponseSchema,
   ThreadMutationResponseSchema,
+  ThreadPresenceHeartbeatRequestSchema,
+  ThreadPresenceRemoveRequestSchema,
+  ThreadPresenceResponseSchema,
   ThreadSummarySchema,
   UpdateThreadGoalRequestSchema,
   UpdateWorkspaceFileContentRequestSchema,
@@ -311,6 +315,7 @@ import {
   resolveAppServerRequest,
   runPromptBuffered,
   runPromptStreamed,
+  startAppServerTurn,
   streamRunningAppServerThread,
   type PendingApproval,
   type QueuedThreadInput,
@@ -332,12 +337,18 @@ import {
   validateThreadWorkspacePath,
   type PairingOptions,
 } from "./request-auth.js";
-import type { RelayStateStore } from "./relay-state-store.js";
-import { RuntimeEventProjector } from "./runtime-event-projector.js";
+import type { JsonValue, QueuedInput, RelayStateStore } from "./relay-state-store.js";
+import { RuntimeEventProjector, type RuntimeEventDraft } from "./runtime-event-projector.js";
 import {
   attachProjectedThreadStream,
   runProjectedAppServerPrompt,
 } from "./projected-app-server-runs.js";
+import {
+  createThreadCommandSequencer,
+  type ThreadCommandSequencer,
+} from "./thread-command-sequencer.js";
+import { createThreadPresenceStore } from "./thread-presence.js";
+import { createApprovalClaims } from "./approval-claims.js";
 import {
   appServerAgentMessageParts,
   appServerThreadGoalFromParams,
@@ -430,39 +441,95 @@ export function createApp(options: AppOptions = {}) {
   const liveThreads = new Map<string, ReturnType<CodexClient["startThread"]>>();
   const pendingApprovals = new Map<string, PendingApproval>();
   const resolvedApprovals = new Map<string, ResolvedApproval>();
+  const approvalClaims = createApprovalClaims();
+  const threadPresence = createThreadPresenceStore();
   const queuedInputsByThreadId = new Map<string, QueuedThreadInput[]>();
   const workspaceTerminalSessions = new Map<string, WorkspaceTerminalSession>();
   const activeAppServerTurnIdsByThreadId = new Map<string, string>();
   const appServerHistoryLoadsByThreadId = new Map<string, Promise<void>>();
   const steeringThreads = new Set<string>();
   const secureSessionsByTokenHash = new Map<string, SecureSession>();
+  const mapUnavailableApprovalEvent = (event: StreamThreadRunEvent) => {
+    if (event.type === "thread.input_request.created") {
+      return pendingApprovals.has(event.request.id)
+        ? event
+        : StreamThreadRunEventSchema.parse({
+            requestId: event.request.id,
+            threadId: event.thread.id,
+            type: "thread.input_request.resolved",
+          });
+    }
+    if (event.type !== "thread.message.created" || event.message.kind !== "approvalRequest") {
+      return event;
+    }
+    const approvalId = event.message.details?.approvalId;
+    if (
+      typeof approvalId !== "string" ||
+      pendingApprovals.has(approvalId) ||
+      event.message.details?.approvalResolved === true
+    ) {
+      return event;
+    }
+    return StreamThreadRunEventSchema.parse({
+      ...event,
+      message: {
+        ...event.message,
+        details: {
+          ...event.message.details,
+          approvalDecision: "expired",
+          approvalResolved: true,
+        },
+      },
+    });
+  };
+  const authenticatedClientIdForRequest = async (c: {
+    req: { header: (name: string) => string | undefined };
+  }) => {
+    if (!options.pairing) {
+      return "local-client";
+    }
+    const authorization = c.req.header("authorization");
+    const sessionId = await pairedClientSessionIdForAuthorization(authorization, options.pairing);
+    if (sessionId) {
+      return sessionId;
+    }
+    const token = parseBearerToken(authorization);
+    return token
+      ? `paired-${options.pairing.hashClientToken(token).slice(0, 24)}`
+      : "authenticated-client";
+  };
   const activeStreamControllers = new Set<ReadableStreamDefaultController<Uint8Array>>();
   const syncThread = (thread: ThreadSummary, owner: ThreadRuntimeOwner): ThreadSummary =>
     ThreadSummarySchema.parse({
       ...thread,
       degradedReason:
-        relaySyncRuntimeMode === "degraded"
+        relaySyncRuntimeMode === "degraded" && owner !== "relay"
           ? (thread.degradedReason ?? "Desktop sync runtime is unavailable.")
           : undefined,
       liveSyncStatus:
-        relaySyncRuntimeMode === "degraded"
-          ? "degraded"
-          : owner === "desktop"
-            ? "read_only"
-            : "live",
+        owner === "relay"
+          ? "live"
+          : relaySyncRuntimeMode === "degraded"
+            ? "degraded"
+            : owner === "desktop"
+              ? "read_only"
+              : "live",
       runtimeId: relayRuntimeId,
       runtimeOwner: owner,
       syncRuntimeMode:
-        owner === "desktop" && relaySyncRuntimeMode !== "shared_live"
-          ? "desktop_private"
-          : owner === "relay" && relaySyncRuntimeMode !== "shared_live"
-            ? "relay_private"
+        owner === "relay" && relaySyncRuntimeMode !== "shared_live"
+          ? "relay_private"
+          : owner === "desktop" && relaySyncRuntimeMode !== "shared_live"
+            ? "desktop_private"
             : relaySyncRuntimeMode,
     });
   const resolveSyncedThread = async (thread: ThreadSummary, inferredOwner: ThreadRuntimeOwner) => {
     const storedOwner = await options.relayStateStore?.getThreadRuntimeOwner(thread.id);
-    const owner = storedOwner?.owner ?? inferredOwner;
-    if (!storedOwner && options.relayStateStore) {
+    const owner =
+      storedOwner?.owner === "shared" && relaySyncRuntimeMode !== "shared_live"
+        ? "desktop"
+        : (storedOwner?.owner ?? inferredOwner);
+    if ((!storedOwner || storedOwner.owner !== owner) && options.relayStateStore) {
       await options.relayStateStore.upsertThreadRuntimeOwner({
         owner,
         runtimeId: relayRuntimeId,
@@ -472,6 +539,36 @@ export function createApp(options: AppOptions = {}) {
     const synced = syncThread(thread, owner);
     threads.set(thread.id, synced);
     return synced;
+  };
+  const threadWriteAccess = async (threadId: string) => {
+    if (!options.relayStateStore) {
+      return { writable: true as const };
+    }
+    const storedOwner = await options.relayStateStore.getThreadRuntimeOwner(threadId);
+    let owner: ThreadRuntimeOwner =
+      storedOwner?.owner ??
+      threads.get(threadId)?.runtimeOwner ??
+      (parsePrefixedThreadId(threadId)
+        ? "relay"
+        : relaySyncRuntimeMode === "shared_live"
+          ? "shared"
+          : "desktop");
+    if (owner === "shared" && relaySyncRuntimeMode !== "shared_live") {
+      owner = "desktop";
+      await options.relayStateStore.upsertThreadRuntimeOwner({
+        owner,
+        runtimeId: relayRuntimeId,
+        threadId,
+      });
+    }
+    if (owner === "desktop" && relaySyncRuntimeMode !== "shared_live") {
+      return {
+        writable: false as const,
+        reason:
+          "This Desktop task is read-only. Verify Desktop Sync Canary before writing from mobile.",
+      };
+    }
+    return { writable: true as const };
   };
   const threadOptions = { workingDirectory: workspacePath };
   const pushNotificationDispatcher = options.pairing
@@ -511,6 +608,120 @@ export function createApp(options: AppOptions = {}) {
       });
     });
   };
+  let schedulePersistentQueueDrain = (_threadId: string): void => undefined;
+  const hasRunnablePersistentQueue = async (threadId: string) => {
+    if (!options.relayStateStore) {
+      return false;
+    }
+    const inputs = await options.relayStateStore.listQueuedInputs({
+      limit: 1,
+      statuses: ["queued"],
+      threadId,
+    });
+    return inputs.some((input) => input.acceptedAs === "queued");
+  };
+  const preserveRunningStateForQueuedContinuation = async (
+    threadId: string,
+    drafts: RuntimeEventDraft[],
+  ) => {
+    if (!(await hasRunnablePersistentQueue(threadId))) {
+      return { continued: false, drafts };
+    }
+    const parsedDrafts = drafts.map((draft) => ({
+      draft,
+      event: StreamThreadRunEventSchema.safeParse(draft.payload),
+    }));
+    const hasTerminalState = parsedDrafts.some(({ event }) => {
+      return (
+        event.success &&
+        ((event.data.type === "thread.state.changed" &&
+          event.data.thread.id === threadId &&
+          event.data.thread.state !== "running") ||
+          (event.data.type === "thread.error" &&
+            event.data.thread?.id === threadId &&
+            event.data.error.code === "codex_empty_response"))
+      );
+    });
+    if (!hasTerminalState) {
+      return { continued: false, drafts };
+    }
+    const emptyMessageIds = new Set(
+      parsedDrafts.flatMap(({ event }) =>
+        event.success &&
+        event.data.type === "thread.message.created" &&
+        event.data.message.id.startsWith("empty-turn-")
+          ? [event.data.message.id]
+          : [],
+      ),
+    );
+    if (emptyMessageIds.size > 0) {
+      const messages = (messagesByThreadId.get(threadId) ?? []).filter(
+        (message) => !emptyMessageIds.has(message.id),
+      );
+      messagesByThreadId.set(threadId, messages);
+      const currentThread = threads.get(threadId);
+      if (currentThread) {
+        threads.set(
+          threadId,
+          ThreadSummarySchema.parse({
+            ...currentThread,
+            lastActivityAt: undefined,
+            lastError: undefined,
+            lastMessagePreview: undefined,
+            messageCount: messages.length,
+          }),
+        );
+      }
+    }
+    const runningThread = updateThread(threads, messagesByThreadId, threadId, {
+      lastError: undefined,
+      state: "running",
+    });
+    const continuedDrafts = parsedDrafts.flatMap(({ draft, event }) => {
+      if (!event.success) {
+        return [draft];
+      }
+      if (
+        (event.data.type === "thread.error" && event.data.error.code === "codex_empty_response") ||
+        (event.data.type === "thread.message.created" && emptyMessageIds.has(event.data.message.id))
+      ) {
+        return [];
+      }
+      if (
+        event.data.type !== "thread.state.changed" ||
+        event.data.thread.id !== threadId ||
+        event.data.thread.state === "running"
+      ) {
+        return [draft];
+      }
+      return [
+        {
+          ...draft,
+          payload: JSON.parse(
+            JSON.stringify({ ...event.data, thread: runningThread }),
+          ) as JsonValue,
+        },
+      ];
+    });
+    if (!continuedDrafts.some((draft) => draft.type === "thread.state.changed")) {
+      const anchor = drafts[0];
+      if (anchor) {
+        continuedDrafts.push({
+          ...anchor,
+          eventId: anchor.eventId ? `${anchor.eventId}:queued-continuation` : undefined,
+          itemId: undefined,
+          payload: JSON.parse(
+            JSON.stringify({ thread: runningThread, type: "thread.state.changed" }),
+          ) as JsonValue,
+          type: "thread.state.changed",
+        });
+      }
+    }
+    return {
+      continued: true,
+      drafts: continuedDrafts,
+    };
+  };
   const runtimeEventProjector = options.relayStateStore
     ? new RuntimeEventProjector({
         appServer: appServer ?? undefined,
@@ -518,12 +729,30 @@ export function createApp(options: AppOptions = {}) {
           relayDebugLog("runtime_event.project_failed", { error: errorMessage(error) });
         },
         projectNotification: appServerEventMapper
-          ? (notification) => {
-              const projected = appServerEventMapper.projectNotification(notification);
+          ? async (notification) => {
+              let projected = appServerEventMapper.projectNotification(notification);
+              let continued = false;
+              if (notification.method === "turn/completed") {
+                const terminalThreadId = projected.find((event) => event.threadId)?.threadId;
+                if (terminalThreadId) {
+                  const continuation = await preserveRunningStateForQueuedContinuation(
+                    terminalThreadId,
+                    projected,
+                  );
+                  projected = continuation.drafts;
+                  continued = continuation.continued;
+                }
+              }
               dispatchProjectedPush(
                 pushNotificationEventFromTerminalNotification(notification),
                 projected.length,
               );
+              if (continued) {
+                const terminalThreadId = projected.find((event) => event.threadId)?.threadId;
+                if (terminalThreadId) {
+                  queueMicrotask(() => schedulePersistentQueueDrain(terminalThreadId));
+                }
+              }
               return projected;
             }
           : undefined,
@@ -540,6 +769,254 @@ export function createApp(options: AppOptions = {}) {
         store: options.relayStateStore,
       })
     : undefined;
+  const persistedCommandInput = (input: QueuedInput): QueuedThreadInput => {
+    if (!input.payload || typeof input.payload !== "object" || Array.isArray(input.payload)) {
+      throw new Error(`Queued input ${input.inputId} has an invalid payload.`);
+    }
+    const workspace = input.payload.workspacePath;
+    const parsed = StreamThreadRunRequestSchema.parse(input.payload);
+    if (!parsed.prompt || typeof workspace !== "string" || !workspace) {
+      throw new Error(`Queued input ${input.inputId} is missing prompt or workspacePath.`);
+    }
+    return {
+      attachments: parsed.attachments ?? [],
+      id: input.inputId,
+      prompt: parsed.prompt,
+      runOptions: parsed,
+      skills: parsed.skills ?? [],
+      workspacePath: workspace,
+    };
+  };
+  const persistedQueuedInputSummary = (input: QueuedInput) => {
+    const queued = persistedCommandInput(input);
+    return QueuedThreadInputSchema.parse({
+      ...queuedThreadInputSummary(queued),
+      acceptedAs: input.acceptedAs,
+      clientUserMessageId: input.clientUserMessageId,
+      createdAt: input.createdAt,
+      error: input.error,
+      originClientId: input.originClientId,
+      runtimeId: input.runtimeId,
+      status: input.status,
+      turnId: input.turnId,
+      updatedAt: input.updatedAt,
+    });
+  };
+  const persistentQueueStatuses = ["claimed", "failed", "processing", "queued"] as const;
+  const listPersistentThreadQueue = async (threadId: string) => {
+    if (!options.relayStateStore) {
+      return [];
+    }
+    const inputs = await options.relayStateStore.listQueuedInputs({
+      limit: 1_000,
+      statuses: [...persistentQueueStatuses],
+      threadId,
+    });
+    return inputs.filter((input) => input.acceptedAs === "queued");
+  };
+  const persistedTurnFromAcceptance = (input: QueuedInput): AppServerTurn | undefined => {
+    if (!input.result || typeof input.result !== "object" || Array.isArray(input.result)) {
+      return undefined;
+    }
+    const turn = input.result.turn;
+    return turn && typeof turn === "object" && !Array.isArray(turn)
+      ? (turn as unknown as AppServerTurn)
+      : undefined;
+  };
+  const commandAdapter =
+    appServer && options.relayStateStore
+      ? {
+          async inspectThread(_runtimeId: string, threadId: string) {
+            const access = await threadWriteAccess(threadId);
+            if (!access.writable) {
+              return { mode: "read_only" as const, reason: access.reason };
+            }
+            const thread = await appServer.readThread(threadId, { includeTurns: true });
+            const state = mapAppServerThreadState(thread.status);
+            const turnId =
+              activeAppServerTurnIdsByThreadId.get(threadId) ?? latestRunningTurnId(thread);
+            return state === "running"
+              ? { mode: "active" as const, turnId: turnId ?? "active-turn-unavailable" }
+              : { mode: "idle" as const };
+          },
+          async startTurn(context: {
+            clientUserMessageId: string;
+            inputId: string;
+            payload: JsonValue;
+            threadId: string;
+          }) {
+            const queued = persistedCommandInput({
+              acceptedAs: "start",
+              clientUserMessageId: context.clientUserMessageId,
+              createdAt: Date.now(),
+              inputId: context.inputId,
+              payload: context.payload,
+              runtimeId: relayRuntimeId,
+              status: "processing",
+              threadId: context.threadId,
+              updatedAt: Date.now(),
+            });
+            try {
+              const turn = await startAppServerTurn(appServer, context.threadId, queued);
+              return {
+                kind: "started" as const,
+                result: JSON.parse(JSON.stringify({ turn })) as JsonValue,
+                turnId: turn.id,
+              };
+            } catch (error) {
+              try {
+                const current = await appServer.readThread(context.threadId, {
+                  includeTurns: true,
+                });
+                if (mapAppServerThreadState(current.status) === "running") {
+                  return { kind: "state_changed" as const };
+                }
+              } catch {}
+              throw error;
+            }
+          },
+          async steerTurn(context: {
+            clientUserMessageId: string;
+            expectedTurnId: string;
+            inputId: string;
+            payload: JsonValue;
+            threadId: string;
+          }) {
+            const queued = persistedCommandInput({
+              acceptedAs: "steering",
+              clientUserMessageId: context.clientUserMessageId,
+              createdAt: Date.now(),
+              inputId: context.inputId,
+              payload: context.payload,
+              runtimeId: relayRuntimeId,
+              status: "processing",
+              threadId: context.threadId,
+              updatedAt: Date.now(),
+            });
+            try {
+              await appServer.steerTurn({
+                clientUserMessageId: context.clientUserMessageId,
+                expectedTurnId: context.expectedTurnId,
+                input: appServerTurnInput(queued.prompt, queued.attachments, queued.skills),
+                threadId: context.threadId,
+              });
+              return { kind: "steered" as const, turnId: context.expectedTurnId };
+            } catch (error) {
+              try {
+                const current = await appServer.readThread(context.threadId, {
+                  includeTurns: true,
+                });
+                const currentTurnId = latestRunningTurnId(current);
+                if (!currentTurnId || currentTurnId !== context.expectedTurnId) {
+                  return { kind: "state_changed" as const };
+                }
+              } catch {}
+              throw error;
+            }
+          },
+        }
+      : undefined;
+  const threadCommandSequencer: ThreadCommandSequencer | undefined =
+    commandAdapter && options.relayStateStore
+      ? createThreadCommandSequencer({ adapter: commandAdapter, store: options.relayStateStore })
+      : undefined;
+  const queueDrains = new Map<string, Promise<void>>();
+  const publishPersistentQueueFailure = async (input: QueuedInput) => {
+    if (!runtimeEventProjector) {
+      return;
+    }
+    const result =
+      input.result && typeof input.result === "object" && !Array.isArray(input.result)
+        ? input.result
+        : undefined;
+    const reason =
+      input.error ??
+      (result && typeof result.reason === "string"
+        ? result.reason
+        : "Agent Relay could not start the queued input.");
+    const code =
+      input.acceptedAs === "read_only" ? "desktop_thread_read_only" : "queued_input_failed";
+    const thread = updateThread(threads, messagesByThreadId, input.threadId, {
+      lastError: reason,
+      state: "failed",
+    });
+    await runtimeEventProjector.publish({
+      eventId: `relay-queue-terminal:${relayRuntimeId}:${input.inputId}:${input.updatedAt}`,
+      originClientId: input.originClientId,
+      payload: JSON.parse(
+        JSON.stringify({
+          error: apiError(code, reason).error,
+          thread,
+          type: "thread.error",
+        }),
+      ) as JsonValue,
+      runtimeId: relayRuntimeId,
+      threadId: input.threadId,
+      type: "thread.error",
+    });
+  };
+  schedulePersistentQueueDrain = (threadId) => {
+    if (
+      !threadCommandSequencer ||
+      !commandAdapter ||
+      !options.relayStateStore ||
+      !runtimeEventProjector ||
+      !appServerEventMapper ||
+      queueDrains.has(threadId)
+    ) {
+      return;
+    }
+    const drain = (async () => {
+      await runtimeEventProjector.flush();
+      for (;;) {
+        const accepted = await threadCommandSequencer.startNextQueuedInput(threadId);
+        if (!accepted) {
+          return;
+        }
+        if (accepted.acceptedAs === "read_only" || accepted.status === "failed") {
+          await publishPersistentQueueFailure(accepted);
+          return;
+        }
+        const turn = persistedTurnFromAcceptance(accepted);
+        if (turn) {
+          const queued = persistedCommandInput(accepted);
+          updateThread(threads, messagesByThreadId, threadId, {
+            lastError: undefined,
+            lastPrompt: promptWithAttachmentReferences(queued.prompt, queued.attachments),
+            state: "running",
+            ...runtimeMetadataFromOptions(queued.runOptions),
+          });
+          const continuation = await preserveRunningStateForQueuedContinuation(
+            threadId,
+            appServerEventMapper.projectTurnSnapshot(threadId, turn),
+          );
+          for (const draft of continuation.drafts) {
+            await runtimeEventProjector.publish(draft);
+          }
+          if (isAppServerTurnRunning(turn)) {
+            return;
+          }
+          continue;
+        }
+        // A state change requeues the command; a side-effect failure remains
+        // visible for explicit retry instead of spinning in the drain loop.
+        return;
+      }
+    })().finally(() => queueDrains.delete(threadId));
+    queueDrains.set(threadId, drain);
+  };
+  if (threadCommandSequencer) {
+    void threadCommandSequencer.listRecoverableQueuedInputs().then(async (inputs) => {
+      for (const input of inputs) {
+        if (input.status !== "queued") {
+          await threadCommandSequencer.recoverQueuedInput(input.inputId);
+        }
+      }
+      for (const threadId of new Set(inputs.map((input) => input.threadId))) {
+        schedulePersistentQueueDrain(threadId);
+      }
+    });
+  }
   if (appServer && pushNotificationDispatcher && !runtimeEventProjector) {
     observeAppServerPushNotifications(appServer, pushNotificationDispatcher);
   }
@@ -1037,6 +1514,35 @@ export function createApp(options: AppOptions = {}) {
       }
     }
 
+    await next();
+  });
+
+  app.use("/v1/threads/*", async (c, next) => {
+    if (c.req.method === "GET" || c.req.method === "HEAD" || c.req.method === "OPTIONS") {
+      await next();
+      return;
+    }
+    const match = /^\/v1\/threads\/([^/]+)(?:\/|$)/.exec(c.req.path);
+    const threadId = match?.[1] ? decodeURIComponent(match[1]) : undefined;
+    if (
+      !threadId ||
+      c.req.path.endsWith("/runs/stream") ||
+      c.req.path.endsWith("/input") ||
+      c.req.path.endsWith("/presence")
+    ) {
+      await next();
+      return;
+    }
+    const access = await threadWriteAccess(threadId);
+    if (!access.writable) {
+      return secureJson(
+        c,
+        options.pairing,
+        secureSessionsByTokenHash,
+        apiError("desktop_thread_read_only", access.reason),
+        409,
+      );
+    }
     await next();
   });
 
@@ -3350,7 +3856,12 @@ export function createApp(options: AppOptions = {}) {
 
   app.get("/v1/threads/:threadId/input", async (c) => {
     const threadId = c.req.param("threadId");
-    const thread = threads.get(threadId);
+    const thread = await ensureKnownThread({
+      appServer,
+      threadId,
+      messagesByThreadId,
+      threads,
+    });
     if (!thread) {
       return secureJson(
         c,
@@ -3361,7 +3872,9 @@ export function createApp(options: AppOptions = {}) {
       );
     }
 
-    const inputs = (queuedInputsByThreadId.get(threadId) ?? []).map(queuedThreadInputSummary);
+    const inputs = threadCommandSequencer
+      ? (await listPersistentThreadQueue(threadId)).map(persistedQueuedInputSummary)
+      : (queuedInputsByThreadId.get(threadId) ?? []).map(queuedThreadInputSummary);
     return secureJson(
       c,
       options.pairing,
@@ -3370,6 +3883,123 @@ export function createApp(options: AppOptions = {}) {
         inputs,
         queueLength: inputs.length,
       }),
+    );
+  });
+
+  const threadPresenceSnapshot = (threadId: string, selfClientId?: string) => {
+    const runtimePresenceClientId = `verified-shared-runtime:${relayRuntimeId}`;
+    if (relaySyncRuntimeMode === "shared_live" && appServer?.isConnected()) {
+      threadPresence.upsert({
+        clientId: runtimePresenceClientId,
+        evidence: "runtime_connected",
+        threadId,
+      });
+    } else {
+      threadPresence.remove(threadId, runtimePresenceClientId);
+    }
+    return ThreadPresenceResponseSchema.parse({
+      presence: threadPresence.list(threadId),
+      selfClientId,
+    });
+  };
+
+  app.get("/v1/threads/:threadId/presence", async (c) => {
+    const threadId = c.req.param("threadId");
+    const thread = await ensureKnownThread({
+      appServer,
+      threadId,
+      messagesByThreadId,
+      threads,
+    });
+    if (!thread) {
+      return secureJson(
+        c,
+        options.pairing,
+        secureSessionsByTokenHash,
+        apiError("not_found", `Thread ${threadId} is not known to this server.`),
+        404,
+      );
+    }
+    return secureJson(
+      c,
+      options.pairing,
+      secureSessionsByTokenHash,
+      threadPresenceSnapshot(threadId, await authenticatedClientIdForRequest(c)),
+    );
+  });
+
+  app.post("/v1/threads/:threadId/presence", async (c) => {
+    const threadId = c.req.param("threadId");
+    const thread = await ensureKnownThread({
+      appServer,
+      threadId,
+      messagesByThreadId,
+      threads,
+    });
+    if (!thread) {
+      return secureJson(
+        c,
+        options.pairing,
+        secureSessionsByTokenHash,
+        apiError("not_found", `Thread ${threadId} is not known to this server.`),
+        404,
+      );
+    }
+    const parsed = await parseRequestJson(
+      c,
+      options.pairing,
+      secureSessionsByTokenHash,
+      ThreadPresenceHeartbeatRequestSchema,
+    );
+    if (!parsed.success) {
+      return secureJson(
+        c,
+        options.pairing,
+        secureSessionsByTokenHash,
+        validationError(parsed.error),
+        400,
+      );
+    }
+    const clientId = await authenticatedClientIdForRequest(c);
+    threadPresence.upsert({
+      clientId,
+      evidence: "client_heartbeat",
+      lastConfirmedSeq: parsed.data.lastConfirmedSeq,
+      state: parsed.data.state,
+      threadId,
+    });
+    return secureJson(
+      c,
+      options.pairing,
+      secureSessionsByTokenHash,
+      threadPresenceSnapshot(threadId, clientId),
+    );
+  });
+
+  app.delete("/v1/threads/:threadId/presence", async (c) => {
+    const threadId = c.req.param("threadId");
+    const parsed = await parseRequestJson(
+      c,
+      options.pairing,
+      secureSessionsByTokenHash,
+      ThreadPresenceRemoveRequestSchema,
+    );
+    if (!parsed.success) {
+      return secureJson(
+        c,
+        options.pairing,
+        secureSessionsByTokenHash,
+        validationError(parsed.error),
+        400,
+      );
+    }
+    const clientId = await authenticatedClientIdForRequest(c);
+    threadPresence.remove(threadId, clientId);
+    return secureJson(
+      c,
+      options.pairing,
+      secureSessionsByTokenHash,
+      threadPresenceSnapshot(threadId, clientId),
     );
   });
 
@@ -3557,11 +4187,82 @@ export function createApp(options: AppOptions = {}) {
       );
     }
 
+    const clientId = await authenticatedClientIdForRequest(c);
+    const decisionValue = {
+      answers: parsed.data.answers ?? [],
+      decision: parsed.data.decision,
+    };
     const pending = pendingApprovals.get(approvalId);
     if (!pending) {
-      const resolved = resolvedApprovals.get(approvalId);
-      if (resolved) {
-        await resolved.promise;
+      const claim = approvalClaims.claimApproval(approvalId, clientId);
+      if (claim.kind === "conflict") {
+        return secureJson(
+          c,
+          options.pairing,
+          secureSessionsByTokenHash,
+          apiError("approval_claimed", "Another client is already handling this approval."),
+          409,
+        );
+      }
+      if (claim.kind === "expired") {
+        return secureJson(
+          c,
+          options.pairing,
+          secureSessionsByTokenHash,
+          apiError("approval_expired", "This approval request expired after Relay restarted."),
+          410,
+        );
+      }
+      if (claim.kind === "resolved") {
+        const repeated = approvalClaims.resolveApproval(approvalId, clientId, decisionValue);
+        if (repeated.kind === "conflict") {
+          return secureJson(
+            c,
+            options.pairing,
+            secureSessionsByTokenHash,
+            apiError("approval_decision_conflict", "This approval was resolved differently."),
+            409,
+          );
+        }
+        return secureJson(
+          c,
+          options.pairing,
+          secureSessionsByTokenHash,
+          ResolveApprovalResponseSchema.parse({ ok: true }),
+        );
+      }
+      const inFlight = resolvedApprovals.get(approvalId);
+      if (claim.kind === "claimed" && inFlight) {
+        await inFlight.promise;
+        const repeated = approvalClaims.resolveApproval(approvalId, clientId, decisionValue);
+        if (repeated.kind === "conflict") {
+          return secureJson(
+            c,
+            options.pairing,
+            secureSessionsByTokenHash,
+            apiError("approval_decision_conflict", "This approval was resolved differently."),
+            409,
+          );
+        }
+        return secureJson(
+          c,
+          options.pairing,
+          secureSessionsByTokenHash,
+          ResolveApprovalResponseSchema.parse({ ok: true }),
+        );
+      }
+      if (claim.kind === "claimed") {
+        return secureJson(
+          c,
+          options.pairing,
+          secureSessionsByTokenHash,
+          apiError("approval_in_progress", "This client is already handling the approval."),
+          409,
+        );
+      }
+      const legacyResolved = resolvedApprovals.get(approvalId);
+      if (legacyResolved) {
+        await legacyResolved.promise;
         return secureJson(
           c,
           options.pairing,
@@ -3578,13 +4279,77 @@ export function createApp(options: AppOptions = {}) {
       );
     }
 
+    const access = await threadWriteAccess(pending.threadId);
+    if (!access.writable) {
+      return secureJson(
+        c,
+        options.pairing,
+        secureSessionsByTokenHash,
+        apiError("desktop_thread_read_only", access.reason),
+        409,
+      );
+    }
+    approvalClaims.registerPending({
+      approvalId,
+      metadata: { threadId: pending.threadId, turnId: pending.turnId ?? null },
+    });
+    const claim = approvalClaims.claimApproval(approvalId, clientId);
+    if (claim.kind === "conflict") {
+      return secureJson(
+        c,
+        options.pairing,
+        secureSessionsByTokenHash,
+        apiError("approval_claimed", "Another client is already handling this approval."),
+        409,
+      );
+    }
+    if (claim.kind !== "claimed") {
+      return secureJson(
+        c,
+        options.pairing,
+        secureSessionsByTokenHash,
+        apiError("approval_unavailable", "This approval is no longer available."),
+        409,
+      );
+    }
+    if (claim.idempotent) {
+      const inFlight = resolvedApprovals.get(approvalId);
+      if (!inFlight) {
+        return secureJson(
+          c,
+          options.pairing,
+          secureSessionsByTokenHash,
+          apiError("approval_in_progress", "This client is already handling the approval."),
+          409,
+        );
+      }
+      await inFlight.promise;
+      const repeated = approvalClaims.resolveApproval(approvalId, clientId, decisionValue);
+      if (repeated.kind === "conflict") {
+        return secureJson(
+          c,
+          options.pairing,
+          secureSessionsByTokenHash,
+          apiError("approval_decision_conflict", "This approval was resolved differently."),
+          409,
+        );
+      }
+      return secureJson(
+        c,
+        options.pairing,
+        secureSessionsByTokenHash,
+        ResolveApprovalResponseSchema.parse({ ok: true }),
+      );
+    }
+
     pendingApprovals.delete(approvalId);
     const resolution = resolveAppServerRequest(
       pending,
       parsed.data.decision,
       parsed.data.answers ?? [],
     )
-      .then(() => {
+      .then(async () => {
+        approvalClaims.resolveApproval(approvalId, clientId, decisionValue);
         if (pending.messageId) {
           markApprovalMessageResolved(
             messagesByThreadId,
@@ -3593,11 +4358,52 @@ export function createApp(options: AppOptions = {}) {
             parsed.data.decision,
           );
         }
+        if (runtimeEventProjector) {
+          try {
+            const thread = threads.get(pending.threadId);
+            const message = pending.messageId
+              ? messagesByThreadId
+                  .get(pending.threadId)
+                  ?.find((candidate) => candidate.id === pending.messageId)
+              : undefined;
+            const payload =
+              pending.kind === "structuredUserInput"
+                ? {
+                    requestId: approvalId,
+                    threadId: pending.threadId,
+                    type: "thread.input_request.resolved" as const,
+                  }
+                : thread && message
+                  ? {
+                      message,
+                      thread,
+                      type: "thread.message.created" as const,
+                    }
+                  : undefined;
+            if (payload) {
+              await runtimeEventProjector.publish({
+                eventId: `relay-approval-resolved:${relayRuntimeId}:${approvalId}`,
+                originClientId: clientId,
+                payload: JSON.parse(JSON.stringify(payload)) as JsonValue,
+                runtimeId: relayRuntimeId,
+                threadId: pending.threadId,
+                turnId: pending.turnId,
+                type: payload.type,
+              });
+            }
+          } catch (error) {
+            relayDebugLog("approval.resolution_event_failed", {
+              approvalId,
+              error: errorMessage(error),
+            });
+          }
+        }
         trimResolvedApprovals(resolvedApprovals);
       })
       .catch((error: unknown) => {
         resolvedApprovals.delete(approvalId);
         pendingApprovals.set(approvalId, pending);
+        approvalClaims.releaseApprovalClaim(approvalId, clientId);
         throw error;
       });
     resolvedApprovals.set(approvalId, { promise: resolution });
@@ -3737,6 +4543,29 @@ export function createApp(options: AppOptions = {}) {
       return secureJson(c, options.pairing, secureSessionsByTokenHash, response, 201);
     }
 
+    if (appServer && runtimeEventProjector && appServerEventMapper && threadCommandSequencer) {
+      const run = await runProjectedAppServerPrompt({
+        appServer,
+        attachments: runOptions.attachments ?? [],
+        clientUserMessageId: randomUUID(),
+        commandSequencer: threadCommandSequencer,
+        mapper: appServerEventMapper,
+        originClientId: await authenticatedClientIdForRequest(c),
+        projector: runtimeEventProjector,
+        prompt,
+        runOptions,
+        skills,
+        threadId,
+        workspacePath: selectedWorkspacePath.path,
+      });
+      const completed = await run.completion;
+      const response: CreateThreadResponse = {
+        thread: completed.thread,
+        messages: messagesByThreadId.get(threadId) ?? [],
+      };
+      return secureJson(c, options.pairing, secureSessionsByTokenHash, response, 201);
+    }
+
     const response = await runPromptBuffered({
       codex,
       liveThreads,
@@ -3807,6 +4636,19 @@ export function createApp(options: AppOptions = {}) {
       );
     }
 
+    if (threadCommandSequencer) {
+      return secureJson(
+        c,
+        options.pairing,
+        secureSessionsByTokenHash,
+        apiError(
+          "stream_required",
+          `Durable Codex runs require POST /v1/threads/${threadId}/runs/stream.`,
+        ),
+        409,
+      );
+    }
+
     const runOptions = withRuntimePreferences(
       await preferences.read(knownThread.cwd ?? workspacePath),
       parsed.data,
@@ -3861,16 +4703,6 @@ export function createApp(options: AppOptions = {}) {
         409,
       );
     }
-    if (knownThread.state !== "running") {
-      return secureJson(
-        c,
-        options.pairing,
-        secureSessionsByTokenHash,
-        apiError("thread_not_running", `Thread ${threadId} is not currently running.`),
-        409,
-      );
-    }
-
     const parsed = await parseRequestJson(
       c,
       options.pairing,
@@ -3887,12 +4719,78 @@ export function createApp(options: AppOptions = {}) {
       );
     }
 
+    const clientUserMessageId = parsed.data.clientUserMessageId ?? randomUUID();
+    const existingAcceptance =
+      await threadCommandSequencer?.getAcceptedCommand(clientUserMessageId);
+    if (existingAcceptance && existingAcceptance.threadId !== threadId) {
+      return secureJson(
+        c,
+        options.pairing,
+        secureSessionsByTokenHash,
+        apiError(
+          "idempotency_conflict",
+          `clientUserMessageId ${clientUserMessageId} is already bound to another thread.`,
+        ),
+        409,
+      );
+    }
     const runOptions = withRuntimePreferences(
       await preferences.read(knownThread.cwd ?? workspacePath),
       parsed.data,
     );
     const skills = runOptions.skills ?? [];
     const prompt = runOptions.prompt;
+    if (threadCommandSequencer && options.relayStateStore) {
+      const originClientId = await authenticatedClientIdForRequest(c);
+      const acceptance = await threadCommandSequencer.acceptCommand({
+        activeBehavior: parsed.data.activeBehavior ?? "queue",
+        clientUserMessageId,
+        originClientId,
+        payload: JSON.parse(
+          JSON.stringify({
+            ...runOptions,
+            attachments: runOptions.attachments ?? [],
+            prompt,
+            skills,
+            workspacePath: knownThread.cwd ?? workspacePath,
+          }),
+        ) as JsonValue,
+        runtimeId: relayRuntimeId,
+        threadId,
+      });
+      const acceptedTurn = persistedTurnFromAcceptance(acceptance);
+      if (acceptedTurn && runtimeEventProjector && appServerEventMapper) {
+        for (const draft of appServerEventMapper.projectTurnSnapshot(threadId, acceptedTurn)) {
+          await runtimeEventProjector.publish(draft);
+        }
+      }
+      const thread =
+        acceptance.acceptedAs === "read_only"
+          ? knownThread
+          : updateThread(threads, messagesByThreadId, threadId, {
+              state: "running",
+              lastPrompt: promptWithAttachmentReferences(prompt, runOptions.attachments ?? []),
+              lastError: acceptance.error,
+              ...runtimeMetadataFromOptions(runOptions),
+            });
+      const persistentQueue = await listPersistentThreadQueue(threadId);
+      const response: SubmitThreadInputResponse = SubmitThreadInputResponseSchema.parse({
+        acceptedAs: acceptance.acceptedAs,
+        input: persistedQueuedInputSummary(acceptance),
+        queueLength: persistentQueue.length,
+        thread,
+      });
+      return secureJson(c, options.pairing, secureSessionsByTokenHash, response, 202);
+    }
+    if (knownThread.state !== "running") {
+      return secureJson(
+        c,
+        options.pairing,
+        secureSessionsByTokenHash,
+        apiError("thread_not_running", `Thread ${threadId} is not currently running.`),
+        409,
+      );
+    }
     const queuedInputs = queuedInputsByThreadId.get(threadId) ?? [];
     const queuedInput: QueuedThreadInput = {
       attachments: runOptions.attachments ?? [],
@@ -3923,6 +4821,44 @@ export function createApp(options: AppOptions = {}) {
   app.delete("/v1/threads/:threadId/input/:inputId", async (c) => {
     const threadId = c.req.param("threadId");
     const inputId = c.req.param("inputId");
+    if (threadCommandSequencer) {
+      const existing = await options.relayStateStore?.getQueuedInput(inputId);
+      if (!existing || existing.threadId !== threadId) {
+        return secureJson(
+          c,
+          options.pairing,
+          secureSessionsByTokenHash,
+          apiError("not_found", `Queued input ${inputId} is not known to this thread.`),
+          404,
+        );
+      }
+      const cancelled = await threadCommandSequencer.cancelQueuedInput(inputId);
+      if (!cancelled) {
+        return secureJson(
+          c,
+          options.pairing,
+          secureSessionsByTokenHash,
+          apiError("not_found", `Queued input ${inputId} is not known to this thread.`),
+          404,
+        );
+      }
+      const thread = threads.get(threadId);
+      if (!thread) {
+        return secureJson(
+          c,
+          options.pairing,
+          secureSessionsByTokenHash,
+          apiError("not_found", `Thread ${threadId} is not known to this server.`),
+          404,
+        );
+      }
+      const response = QueuedThreadInputActionResponseSchema.parse({
+        input: persistedQueuedInputSummary(cancelled),
+        queueLength: (await listPersistentThreadQueue(threadId)).length,
+        thread,
+      });
+      return secureJson(c, options.pairing, secureSessionsByTokenHash, response, 200);
+    }
     const queuedInput = removeQueuedInput(queuedInputsByThreadId, threadId, inputId);
     if (!queuedInput) {
       return secureJson(
@@ -3977,6 +4913,44 @@ export function createApp(options: AppOptions = {}) {
         apiError("unsupported", "Running-thread input requires the Codex app-server."),
         409,
       );
+    }
+    if (threadCommandSequencer) {
+      const existing = await options.relayStateStore?.getQueuedInput(inputId);
+      if (!existing || existing.threadId !== threadId) {
+        return secureJson(
+          c,
+          options.pairing,
+          secureSessionsByTokenHash,
+          apiError("not_found", `Queued input ${inputId} is not known to this thread.`),
+          404,
+        );
+      }
+      const acceptance = await threadCommandSequencer.steerQueuedInput(inputId);
+      if (!acceptance) {
+        return secureJson(
+          c,
+          options.pairing,
+          secureSessionsByTokenHash,
+          apiError("not_found", `Queued input ${inputId} is not known to this thread.`),
+          404,
+        );
+      }
+      const acceptedTurn = persistedTurnFromAcceptance(acceptance);
+      if (acceptedTurn && runtimeEventProjector && appServerEventMapper) {
+        for (const draft of appServerEventMapper.projectTurnSnapshot(threadId, acceptedTurn)) {
+          await runtimeEventProjector.publish(draft);
+        }
+      }
+      const thread = updateThread(threads, messagesByThreadId, threadId, {
+        state: acceptance.acceptedAs === "read_only" ? knownThread.state : "running",
+        lastError: acceptance.error,
+      });
+      const response = QueuedThreadInputActionResponseSchema.parse({
+        input: persistedQueuedInputSummary(acceptance),
+        queueLength: (await listPersistentThreadQueue(threadId)).length,
+        thread,
+      });
+      return secureJson(c, options.pairing, secureSessionsByTokenHash, response, 202);
     }
     if (knownThread.state !== "running") {
       return secureJson(
@@ -4411,6 +5385,36 @@ export function createApp(options: AppOptions = {}) {
         400,
       );
     }
+    const clientUserMessageId = parsed.data.prompt
+      ? (parsed.data.clientUserMessageId ?? randomUUID())
+      : undefined;
+    const existingAcceptance = clientUserMessageId
+      ? await threadCommandSequencer?.getAcceptedCommand(clientUserMessageId)
+      : undefined;
+    if (existingAcceptance && existingAcceptance.threadId !== threadId) {
+      return secureJson(
+        c,
+        options.pairing,
+        secureSessionsByTokenHash,
+        apiError(
+          "idempotency_conflict",
+          `clientUserMessageId ${clientUserMessageId} is already bound to another thread.`,
+        ),
+        409,
+      );
+    }
+    if (parsed.data.prompt) {
+      const access = await threadWriteAccess(threadId);
+      if (!access.writable) {
+        return secureJson(
+          c,
+          options.pairing,
+          secureSessionsByTokenHash,
+          apiError("desktop_thread_read_only", access.reason),
+          409,
+        );
+      }
+    }
     if (!parsed.data.prompt && !appServer) {
       relayDebugLog("thread.stream.rejected", {
         reason: "attach_requires_app_server",
@@ -4501,6 +5505,7 @@ export function createApp(options: AppOptions = {}) {
           if (!runOptions.prompt) {
             void attachProjectedThreadStream({
               afterSeq: parsed.data.afterSeq,
+              mapEvent: mapUnavailableApprovalEvent,
               onError(error) {
                 relayDebugLog("thread.stream.projected_attach_failed", {
                   error: errorMessage(error),
@@ -4548,8 +5553,11 @@ export function createApp(options: AppOptions = {}) {
           void runProjectedAppServerPrompt({
             afterSeq: parsed.data.afterSeq,
             appServer,
+            activeBehavior: parsed.data.activeBehavior,
             attachments: runOptions.attachments ?? [],
-            clientUserMessageId: parsed.data.clientUserMessageId,
+            clientUserMessageId: clientUserMessageId!,
+            commandSequencer: threadCommandSequencer,
+            mapClientEvent: mapUnavailableApprovalEvent,
             mapper: appServerEventMapper,
             onClientError(error) {
               relayDebugLog("thread.stream.projected_client_failed", {

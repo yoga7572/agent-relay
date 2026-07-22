@@ -37,6 +37,10 @@ import {
   type CodexPlugin,
 } from "@/lib/codex-relay-api";
 import { hapticSelection, hapticWarning } from "@/lib/haptics";
+import {
+  getActiveTurnBehavior,
+  setActiveTurnBehavior as persistActiveTurnBehavior,
+} from "@/lib/active-turn-behavior";
 import { providerLabel } from "@/lib/agent-provider";
 import {
   clearHotUpdaterLogs,
@@ -178,6 +182,7 @@ export default function SettingsScreen() {
   const [pushNotificationPreferences, setPushNotificationPreferences] = useState(
     defaultPushNotificationPreferences,
   );
+  const [activeTurnBehavior, setActiveTurnBehavior] = useState(getActiveTurnBehavior);
   const [pushNotificationsLoading, setPushNotificationsLoading] = useState(false);
   const [pushNotificationsUpdating, setPushNotificationsUpdating] = useState(false);
   const pushNotificationsSupported = supportsPushNotifications();
@@ -580,6 +585,30 @@ export default function SettingsScreen() {
 
           {hasPairedSession ? (
             <Animated.View layout={settingsLayoutTransition} style={styles.section}>
+              <ThemedText type="small" themeColor="textSecondary" style={styles.sectionLabel}>
+                Concurrent Input
+              </ThemedText>
+              <Animated.View layout={settingsLayoutTransition} style={styles.notificationPanel}>
+                <SettingsToggle
+                  accessibilityLabel="Steer the active Codex turn with new messages"
+                  disabled={false}
+                  onValueChange={(enabled) => {
+                    const behavior = enabled ? "steer" : "queue";
+                    persistActiveTurnBehavior(behavior);
+                    setActiveTurnBehavior(behavior);
+                    hapticSelection();
+                  }}
+                  showDivider={false}
+                  subtitle="Off queues messages until the current turn completes"
+                  title="Steer active turn"
+                  value={activeTurnBehavior === "steer"}
+                />
+              </Animated.View>
+            </Animated.View>
+          ) : null}
+
+          {hasPairedSession ? (
+            <Animated.View layout={settingsLayoutTransition} style={styles.section}>
               <View style={styles.doctorSectionHeader}>
                 <ThemedText type="small" themeColor="textSecondary" style={styles.sectionLabel}>
                   Codex Extensions
@@ -956,7 +985,7 @@ export default function SettingsScreen() {
                     >
                       Generic alerts only. Chat content stays on your paired computer.
                     </ThemedText>
-                    <PushNotificationToggle
+                    <SettingsToggle
                       accessibilityLabel="Notify when a Codex turn ends"
                       disabled={pushNotificationsLoading || pushNotificationsUpdating}
                       onValueChange={(value) =>
@@ -966,7 +995,7 @@ export default function SettingsScreen() {
                       title="Turn complete"
                       value={pushNotificationPreferences.turnTerminal}
                     />
-                    <PushNotificationToggle
+                    <SettingsToggle
                       accessibilityLabel="Notify when Codex needs action"
                       disabled={pushNotificationsLoading || pushNotificationsUpdating}
                       onValueChange={(value) =>
@@ -1176,7 +1205,7 @@ export default function SettingsScreen() {
   );
 }
 
-function PushNotificationToggle({
+function SettingsToggle({
   accessibilityLabel,
   disabled,
   onValueChange,

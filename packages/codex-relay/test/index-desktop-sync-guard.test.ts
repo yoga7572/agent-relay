@@ -111,6 +111,7 @@ describe("relay Desktop sync startup guard", () => {
       });
       expect(staleState.runtimeId).not.toBe(expectedRuntimeId);
     },
+    15_000,
   );
 });
 

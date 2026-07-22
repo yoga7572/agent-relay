@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 
 import {
+  ChatMessageSchema,
   StreamThreadRunEventSchema,
   chatMessageDetailsFromPromptContext,
   promptMarkdownWithSkills,
@@ -29,6 +30,10 @@ import {
   type RuntimeEventSubscription,
 } from "./runtime-event-projector.js";
 import { promptWithAttachmentReferences } from "./run-options.js";
+import type {
+  ThreadCommandAcceptance,
+  ThreadCommandSequencer,
+} from "./thread-command-sequencer.js";
 import {
   appendMessageWithId,
   maybeReplaceDefaultTitle,
@@ -53,6 +58,7 @@ export type ProjectedThreadStreamAttachment = {
 
 export type AttachProjectedThreadStreamOptions = {
   afterSeq?: number;
+  mapEvent?: ProjectedThreadEventMapper;
   onError?: (error: unknown) => void;
   projector: RuntimeEventProjector;
   runtimeId?: string;
@@ -60,6 +66,11 @@ export type AttachProjectedThreadStreamOptions = {
   terminalAfterSeq?: number;
   threadId: string;
 };
+
+export type ProjectedThreadEventMapper = (
+  event: StreamThreadRunEvent,
+  persisted: CanonicalRuntimeEvent,
+) => MaybePromise<StreamThreadRunEvent | undefined>;
 
 export async function attachProjectedThreadStream(
   options: AttachProjectedThreadStreamOptions,
@@ -89,7 +100,11 @@ export async function attachProjectedThreadStream(
       close();
     },
     async onEvent(persisted) {
-      const event = StreamThreadRunEventSchema.parse(persisted.payload);
+      const parsed = StreamThreadRunEventSchema.parse(persisted.payload);
+      const event = options.mapEvent ? await options.mapEvent(parsed, persisted) : parsed;
+      if (!event) {
+        return;
+      }
       await options.send(event, persisted);
       if (persisted.seq > terminalAfterSeq && isTerminalStreamEvent(event)) {
         sawTerminalEvent = true;
@@ -127,10 +142,13 @@ export type ProjectedRunOptions = {
 };
 
 export type RunProjectedAppServerPromptOptions = {
+  activeBehavior?: "queue" | "steer";
   afterSeq?: number;
   appServer: CodexAppServerClient;
   attachments?: PromptAttachment[];
   clientUserMessageId?: string;
+  commandSequencer?: ThreadCommandSequencer;
+  mapClientEvent?: ProjectedThreadEventMapper;
   mapper: AppServerRuntimeEventMapper;
   onClientError?: (error: unknown) => void;
   onPollError?: (error: unknown) => void;
@@ -168,15 +186,6 @@ export async function runProjectedAppServerPrompt(
     throw new Error("pollIntervalMs must be positive.");
   }
 
-  const boundarySeq = await options.projector.latestSeq();
-  const terminalWatcher = await attachProjectedThreadStream({
-    afterSeq: boundarySeq,
-    projector: options.projector,
-    runtimeId: state.runtimeId,
-    send: () => undefined,
-    threadId: options.threadId,
-  });
-
   const attachments = options.attachments ?? [];
   const skills = options.skills ?? [];
   const runOptions = options.runOptions ?? {};
@@ -187,6 +196,63 @@ export async function runProjectedAppServerPrompt(
   const localMessageId = options.clientUserMessageId
     ? `user-${shortHash(`${options.threadId}:${options.clientUserMessageId}`)}`
     : `msg-${randomUUID()}`;
+  const existingAcceptance =
+    options.commandSequencer && options.clientUserMessageId
+      ? await options.commandSequencer.getAcceptedCommand(options.clientUserMessageId)
+      : undefined;
+  if (existingAcceptance) {
+    if (existingAcceptance.threadId !== options.threadId) {
+      throw new Error(
+        `clientUserMessageId ${options.clientUserMessageId} is already bound to thread ${existingAcceptance.threadId}`,
+      );
+    }
+    let clientAttachment: ProjectedThreadStreamAttachment | undefined;
+    if (options.send) {
+      clientAttachment = await attachProjectedThreadStream({
+        afterSeq: options.afterSeq,
+        mapEvent: options.mapClientEvent,
+        onError: options.onClientError,
+        projector: options.projector,
+        runtimeId: state.runtimeId,
+        send: options.send,
+        terminalAfterSeq: options.afterSeq ?? 0,
+        threadId: options.threadId,
+      });
+      clientAttachment.close();
+    }
+    const currentThread = state.threads.get(options.threadId)!;
+    const existingUserMessage =
+      state.messagesByThreadId
+        .get(options.threadId)
+        ?.find((message) => message.id === localMessageId) ??
+      ChatMessageSchema.parse({
+        content: displayPrompt,
+        id: localMessageId,
+        role: "user",
+        state: "completed",
+        threadId: options.threadId,
+      });
+    return {
+      clientAttachment,
+      completion: Promise.resolve({
+        thread: currentThread,
+        turnId: existingAcceptance.turnId,
+      }),
+      detachClient: () => clientAttachment?.close(),
+      turnId: existingAcceptance.turnId,
+      userMessage: existingUserMessage,
+    };
+  }
+
+  const boundarySeq = await options.projector.latestSeq();
+  const terminalWatcher = await attachProjectedThreadStream({
+    afterSeq: boundarySeq,
+    projector: options.projector,
+    runtimeId: state.runtimeId,
+    send: () => undefined,
+    threadId: options.threadId,
+  });
+
   const userMessage = upsertLocalUserMessage(state, options.threadId, localMessageId, {
     content: displayPrompt,
     details: chatMessageDetailsFromPromptContext({ attachments }),
@@ -221,6 +287,7 @@ export async function runProjectedAppServerPrompt(
     try {
       clientAttachment = await attachProjectedThreadStream({
         afterSeq: options.afterSeq ?? boundarySeq,
+        mapEvent: options.mapClientEvent,
         onError: options.onClientError,
         projector: options.projector,
         runtimeId: state.runtimeId,
@@ -236,18 +303,52 @@ export async function runProjectedAppServerPrompt(
   let turn: AppServerTurn | undefined;
   let startError: unknown;
   try {
-    turn = await startAppServerTurn(options.appServer, options.threadId, {
+    const commandPayload = toJsonValue({
       attachments,
-      id: options.clientUserMessageId ?? randomUUID(),
       prompt: options.prompt,
-      runOptions,
       skills,
       workspacePath: options.workspacePath,
+      ...runOptions,
     });
-    await publishDrafts(
-      options.projector,
-      options.mapper.projectTurnSnapshot(options.threadId, turn),
-    );
+    const acceptance =
+      options.commandSequencer && options.clientUserMessageId
+        ? await options.commandSequencer.acceptCommand({
+            activeBehavior: options.activeBehavior,
+            clientUserMessageId: options.clientUserMessageId,
+            originClientId: options.originClientId,
+            payload: commandPayload,
+            runtimeId: state.runtimeId,
+            threadId: options.threadId,
+          })
+        : undefined;
+    if (acceptance?.acceptedAs === "read_only") {
+      await publishProjectedReadOnlyError(options, acceptance);
+    } else if (acceptance?.acceptedAs === "queued") {
+      await publishProjectedQueueStatus(options, acceptance, localMessageId);
+      terminalWatcher.close();
+      clientAttachment?.close();
+    } else if (acceptance?.acceptedAs === "steering") {
+      // The current app-server turn remains authoritative; the terminal
+      // watcher already follows it independently from the client transport.
+    } else {
+      turn = acceptance
+        ? turnFromAcceptance(acceptance)
+        : await startAppServerTurn(options.appServer, options.threadId, {
+            attachments,
+            id: options.clientUserMessageId ?? randomUUID(),
+            prompt: options.prompt,
+            runOptions,
+            skills,
+            workspacePath: options.workspacePath,
+          });
+      if (!turn) {
+        throw new Error("The accepted command did not return its app-server turn.");
+      }
+      await publishDrafts(
+        options.projector,
+        options.mapper.projectTurnSnapshot(options.threadId, turn),
+      );
+    }
   } catch (error) {
     startError = error;
     await publishProjectedRunError(options, error, localMessageId);
@@ -269,6 +370,66 @@ export async function runProjectedAppServerPrompt(
     turnId,
     userMessage,
   };
+}
+
+async function publishProjectedQueueStatus(
+  options: RunProjectedAppServerPromptOptions,
+  acceptance: ThreadCommandAcceptance,
+  localMessageId: string,
+) {
+  const state = options.mapper.state;
+  const messageId = `queue-${shortHash(`${localMessageId}:${acceptance.inputId}`)}`;
+  const message = upsertLocalUserMessage(state, options.threadId, messageId, {
+    content: "Queued after the active Codex turn.",
+    role: "status",
+    state: "completed",
+  });
+  const thread = updateThread(state.threads, state.messagesByThreadId, options.threadId, {
+    state: "running",
+  });
+  await publishDrafts(options.projector, [
+    localRuntimeEventDraft(state, options, `queued:${acceptance.inputId}`, {
+      type: "thread.message.created",
+      message,
+      thread,
+    }),
+  ]);
+}
+
+async function publishProjectedReadOnlyError(
+  options: RunProjectedAppServerPromptOptions,
+  acceptance: ThreadCommandAcceptance,
+) {
+  const state = options.mapper.state;
+  const thread = state.threads.get(options.threadId);
+  const reason =
+    acceptance.result &&
+    typeof acceptance.result === "object" &&
+    !Array.isArray(acceptance.result) &&
+    typeof acceptance.result.reason === "string"
+      ? acceptance.result.reason
+      : "This Desktop task is read-only until Desktop Sync Canary is verified.";
+  await publishDrafts(options.projector, [
+    localRuntimeEventDraft(state, options, `read-only:${acceptance.inputId}`, {
+      type: "thread.error",
+      error: apiError("desktop_thread_read_only", reason).error,
+      thread,
+    }),
+  ]);
+}
+
+function turnFromAcceptance(acceptance: ThreadCommandAcceptance) {
+  if (
+    !acceptance.result ||
+    typeof acceptance.result !== "object" ||
+    Array.isArray(acceptance.result)
+  ) {
+    return undefined;
+  }
+  const turn = acceptance.result.turn;
+  return turn && typeof turn === "object" && !Array.isArray(turn)
+    ? (turn as unknown as AppServerTurn)
+    : undefined;
 }
 
 async function completeProjectedRun(

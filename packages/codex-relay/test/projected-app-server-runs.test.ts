@@ -16,6 +16,7 @@ import {
 } from "../src/projected-app-server-runs.js";
 import { createRelayStateStore } from "../src/relay-state-store.js";
 import { RuntimeEventProjector, type RuntimeEventDraft } from "../src/runtime-event-projector.js";
+import type { ThreadCommandSequencer } from "../src/thread-command-sequencer.js";
 
 describe("projected app-server runs", () => {
   it("replays persisted events and closes an attached stream at the terminal event", async () => {
@@ -111,6 +112,89 @@ describe("projected app-server runs", () => {
     const persisted = await fixture.store.listEventsAfter(0, { threadId: fixture.threadId });
     expect(persisted[0]).toMatchObject({ originClientId: "iphone" });
     expect(persisted.map((event) => event.type)).toEqual(received.map((event) => event.type));
+  });
+
+  it("closes a prompt stream after durably queueing it behind an active turn", async () => {
+    const fixture = await createFixture({
+      startTurn: vi.fn<() => Promise<AppServerTurn>>(async () => {
+        throw new Error("queued input must not start immediately");
+      }),
+    });
+    const received: StreamThreadRunEvent[] = [];
+    const commandSequencer = {
+      acceptCommand: vi.fn<ThreadCommandSequencer["acceptCommand"]>(async () => ({
+        acceptedAs: "queued" as const,
+        clientUserMessageId: "queued-client-message",
+        createdAt: 1,
+        idempotent: false,
+        inputId: "queued-input",
+        payload: { prompt: "Queue this" },
+        runtimeId: "runtime-projected",
+        status: "queued" as const,
+        threadId: fixture.threadId,
+        updatedAt: 1,
+      })),
+      getAcceptedCommand: vi.fn<ThreadCommandSequencer["getAcceptedCommand"]>(
+        async () => undefined,
+      ),
+    };
+
+    const run = await runProjectedAppServerPrompt({
+      appServer: fixture.appServer as never,
+      clientUserMessageId: "queued-client-message",
+      commandSequencer: commandSequencer as never,
+      mapper: fixture.mapper,
+      projector: fixture.projector,
+      prompt: "Queue this",
+      send: (event) => void received.push(event),
+      threadId: fixture.threadId,
+      workspacePath: "/tmp/projected-runs",
+    });
+    await run.completion;
+
+    expect(commandSequencer.acceptCommand).toHaveBeenCalledTimes(1);
+    expect(fixture.startTurn).not.toHaveBeenCalled();
+    expect(run.clientAttachment?.isClosed()).toBe(true);
+    expect(received.at(-1)).toMatchObject({
+      message: { content: "Queued after the active Codex turn.", role: "status" },
+      type: "thread.message.created",
+    });
+  });
+
+  it("rejects an idempotency key that belongs to another thread", async () => {
+    const fixture = await createFixture({
+      startTurn: vi.fn<() => Promise<AppServerTurn>>(async () => {
+        throw new Error("must not start");
+      }),
+    });
+    const commandSequencer = {
+      getAcceptedCommand: vi.fn<ThreadCommandSequencer["getAcceptedCommand"]>(async () => ({
+        acceptedAs: "start" as const,
+        clientUserMessageId: "reused-client-message",
+        createdAt: 1,
+        idempotent: true,
+        inputId: "existing-input",
+        payload: { prompt: "original" },
+        runtimeId: "runtime-projected",
+        status: "completed" as const,
+        threadId: "another-thread",
+        updatedAt: 1,
+      })),
+    };
+
+    await expect(
+      runProjectedAppServerPrompt({
+        appServer: fixture.appServer as never,
+        clientUserMessageId: "reused-client-message",
+        commandSequencer: commandSequencer as never,
+        mapper: fixture.mapper,
+        projector: fixture.projector,
+        prompt: "Must not disappear",
+        threadId: fixture.threadId,
+        workspacePath: "/tmp/projected-runs",
+      }),
+    ).rejects.toThrow("already bound to thread another-thread");
+    expect(fixture.startTurn).not.toHaveBeenCalled();
   });
 
   it("replays an older terminal event without closing the current run stream", async () => {

@@ -6,7 +6,6 @@ import type {
   ListQueuedThreadInputsResponse,
   ListThreadsResponse,
   QueuedThreadInput,
-  RunThreadRequest,
   RuntimePreferences,
   RuntimePreferencesResponse,
   StatusResponse,
@@ -47,6 +46,7 @@ import {
   updateThreadGoal,
   unarchiveThread,
   updateRuntimePreferences,
+  type ThreadInputRequest,
 } from "@/lib/codex-relay-api";
 import {
   cacheWorkspaceRuntimePreferences,
@@ -237,7 +237,7 @@ export async function deleteThreadPermanentlyServerState(
 export async function submitThreadInputServerState(
   queryClient: QueryClient,
   threadId: string,
-  body: RunThreadRequest,
+  body: ThreadInputRequest,
 ) {
   const response = await submitThreadInput(threadId, body);
   upsertThreadState(queryClient, response.thread);
