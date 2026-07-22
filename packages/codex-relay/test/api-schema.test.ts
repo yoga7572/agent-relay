@@ -4,7 +4,9 @@ import { join } from "node:path";
 
 import {
   CodexModelSchema,
+  FileAttachmentUploadResponseSchema,
   KnownReasoningEffortSchema,
+  PromptAttachmentSchema,
   ReasoningEffortSchema,
   WORKSPACE_PREVIEW_OPEN_PROTOCOL,
   apiPaths,
@@ -71,6 +73,56 @@ describe("Codex model reasoning schemas", () => {
     expect(createOpenApiDocument().components.schemas.ReasoningEffort).toEqual({
       type: "string",
       minLength: 1,
+    });
+  });
+});
+
+describe("prompt attachment schemas", () => {
+  it("keeps image input compatible and accepts materialized documents additively", () => {
+    expect(
+      PromptAttachmentSchema.parse({
+        mimeType: "image/png",
+        path: "/tmp/photo.png",
+        type: "image",
+      }),
+    ).toMatchObject({ type: "image" });
+    expect(
+      PromptAttachmentSchema.parse({
+        mimeType: "application/pdf",
+        name: "requirements.pdf",
+        path: "/tmp/requirements.pdf",
+        type: "document",
+      }),
+    ).toMatchObject({ type: "document" });
+  });
+
+  it("requires document uploads to be materialized on the relay host", () => {
+    expect(
+      PromptAttachmentSchema.safeParse({
+        name: "remote.pdf",
+        type: "document",
+        url: "https://example.com/remote.pdf",
+      }).success,
+    ).toBe(false);
+    expect(
+      FileAttachmentUploadResponseSchema.parse({
+        attachments: [
+          {
+            mimeType: "application/pdf",
+            name: "requirements.pdf",
+            path: "/tmp/requirements.pdf",
+            type: "document",
+          },
+        ],
+      }).attachments[0]?.type,
+    ).toBe("document");
+  });
+
+  it("publishes both attachment kinds without changing the image discriminator", () => {
+    expect(createOpenApiDocument().components.schemas.PromptAttachment).toMatchObject({
+      properties: {
+        type: { enum: ["image", "document"], type: "string" },
+      },
     });
   });
 });

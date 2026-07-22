@@ -42,7 +42,8 @@ export function promptWithAttachments(prompt: string, attachments: PromptAttachm
     .map((attachment, index) => {
       const name = attachment.name ? ` (${attachment.name})` : "";
       const reference = attachment.path ?? attachment.url ?? "";
-      return `Attached image ${index + 1}${name}${reference ? `:\n${reference}` : ""}`;
+      const kind = attachment.type === "image" ? "image" : "document";
+      return `Attached ${kind} ${index + 1}${name}${reference ? `:\n${reference}` : ""}`;
     })
     .join("\n\n");
 
@@ -55,7 +56,11 @@ export function promptWithAttachmentReferences(prompt: string, attachments: Prom
   }
 
   const attachmentPayload = attachments
-    .map((attachment, index) => attachmentReferenceLabel(index, attachment.name))
+    .map((attachment, index) =>
+      attachment.type === "image"
+        ? attachmentReferenceLabel(index, attachment.name)
+        : `Attached document ${index + 1}${attachment.name ? ` (${attachment.name})` : ""}`,
+    )
     .join("\n");
 
   return `${prompt}\n\n${attachmentPayload}`;
@@ -69,7 +74,13 @@ export function appServerTurnInput(
   const context = normalizePromptContext({ attachments, skills });
   const attachmentInputs: AppServerUserInput[] = [];
   for (const attachment of context.attachments) {
-    if (attachment.path) {
+    if (attachment.type === "document" && attachment.path) {
+      attachmentInputs.push({
+        type: "mention",
+        name: attachment.name ?? attachment.path.split(/[\\/]/).pop() ?? attachment.path,
+        path: attachment.path,
+      });
+    } else if (attachment.path) {
       attachmentInputs.push({ type: "localImage", path: attachment.path });
     } else if (attachment.url) {
       attachmentInputs.push({ type: "image", url: attachment.url });

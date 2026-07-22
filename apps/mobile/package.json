@@ -46,6 +46,7 @@
     "expo-clipboard": "~56.0.4",
     "expo-constants": "~56.0.21",
     "expo-dev-client": "~56.0.19",
+    "expo-document-picker": "~56.0.4",
     "expo-font": "~56.0.5",
     "expo-glass-effect": "~56.0.4",
     "expo-haptics": "~56.0.3",

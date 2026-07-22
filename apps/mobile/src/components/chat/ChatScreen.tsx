@@ -27,6 +27,7 @@ import {
   type BarcodeScanningResult,
   type ScanningResult,
 } from "expo-camera";
+import * as DocumentPicker from "expo-document-picker";
 import * as ImagePicker from "expo-image-picker";
 import { useFocusEffect, useNavigation } from "expo-router";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -68,6 +69,7 @@ import {
   resolveApproval,
   resolveCodexRelayUrl,
   streamThreadRun,
+  uploadFileAttachments,
   uploadImageAttachments,
   type ThreadStreamEventMetadata,
 } from "@/lib/codex-relay-api";
@@ -178,6 +180,7 @@ import { WorkspacePreviewSurface } from "./WorkspacePreviewSurface";
 import type { WorkspaceMarkdownPreviewTarget } from "./workspace-preview/markdown-target";
 
 const MAX_IMAGE_ATTACHMENTS = 3;
+const MAX_PROMPT_ATTACHMENTS = 6;
 const MAX_ATTACHMENT_PAYLOAD_BYTES = 8 * 1024 * 1024;
 const CHAT_INPUT_NATIVE_ID = "chat-composer-input";
 const CONNECTION_HEALTH_CHECK_MS = 5000;
@@ -208,6 +211,7 @@ export function ChatScreen({ initialPairingUrl }: ChatScreenProps = {}) {
   );
   const [isPastePairOpen, setPastePairOpen] = useState(false);
   const [isPastePairing, setPastePairing] = useState(false);
+  const [isAttachingFiles, setAttachingFiles] = useState(false);
   const [isAttachingImages, setAttachingImages] = useState(false);
   const composerFocusRequestKey = 0;
   const [isScannerOpen, setScannerOpen] = useState(false);
@@ -416,6 +420,7 @@ export function ChatScreen({ initialPairingUrl }: ChatScreenProps = {}) {
     },
   });
   const pagerRef = useRef<PagerView>(null);
+  const isAttachingFilesRef = useRef(false);
   const isAttachingImagesRef = useRef(false);
   const isHandlingScanRef = useRef(false);
   const isModernScannerOpenRef = useRef(false);
@@ -2102,7 +2107,11 @@ export function ChatScreen({ initialPairingUrl }: ChatScreenProps = {}) {
     setAttachingImages(true);
     try {
       const attachments = getComposerAttachments(composerThreadId);
-      const remainingSlots = MAX_IMAGE_ATTACHMENTS - attachments.length;
+      const imageCount = attachments.filter((attachment) => attachment.type !== "document").length;
+      const remainingSlots = Math.min(
+        MAX_IMAGE_ATTACHMENTS - imageCount,
+        MAX_PROMPT_ATTACHMENTS - attachments.length,
+      );
       if (remainingSlots <= 0) {
         Alert.alert(
           "Image limit reached",
@@ -2165,6 +2174,7 @@ export function ChatScreen({ initialPairingUrl }: ChatScreenProps = {}) {
           mimeType: attachment.mimeType ?? mimeType,
           name: attachment.name ?? asset.fileName ?? undefined,
           path: attachment.path,
+          type: "image" as const,
           uri: asset.uri,
           url: attachment.url,
         };
@@ -2187,6 +2197,96 @@ export function ChatScreen({ initialPairingUrl }: ChatScreenProps = {}) {
     } finally {
       isAttachingImagesRef.current = false;
       setAttachingImages(false);
+    }
+  }
+
+  async function attachFilesFromDevice() {
+    if (isAttachingFilesRef.current) {
+      return;
+    }
+
+    const composerThreadId = activeThreadId;
+    isAttachingFilesRef.current = true;
+    setAttachingFiles(true);
+    try {
+      const attachments = getComposerAttachments(composerThreadId);
+      const remainingSlots = MAX_PROMPT_ATTACHMENTS - attachments.length;
+      if (remainingSlots <= 0) {
+        Alert.alert(
+          "Attachment limit reached",
+          `Attach up to ${MAX_PROMPT_ATTACHMENTS} items at a time.`,
+        );
+        return;
+      }
+
+      const result = await DocumentPicker.getDocumentAsync({
+        copyToCacheDirectory: true,
+        multiple: true,
+        type: "*/*",
+      });
+      if (result.canceled) {
+        return;
+      }
+
+      let acceptedPayloadBytes = 0;
+      let skippedFiles = 0;
+      const selectedAssets: typeof result.assets = [];
+      for (const asset of result.assets) {
+        const payloadBytes = asset.size ?? 0;
+        if (
+          selectedAssets.length >= remainingSlots ||
+          asset.mimeType?.startsWith("image/") ||
+          acceptedPayloadBytes + payloadBytes > MAX_ATTACHMENT_PAYLOAD_BYTES
+        ) {
+          skippedFiles += 1;
+          continue;
+        }
+        acceptedPayloadBytes += payloadBytes;
+        selectedAssets.push(asset);
+      }
+
+      if (selectedAssets.length === 0) {
+        Alert.alert(
+          "File attach failed",
+          "Choose a non-image file smaller than 8 MB, or use Photos for images.",
+        );
+        return;
+      }
+
+      const uploaded = await uploadFileAttachments(
+        selectedAssets.map((asset) => ({
+          mimeType: asset.mimeType ?? undefined,
+          name: asset.name,
+          uri: asset.uri,
+        })),
+      );
+      const nextAttachments = uploaded.attachments.flatMap((attachment, index) => {
+        const asset = selectedAssets[index];
+        if (!asset) {
+          skippedFiles += 1;
+          return [];
+        }
+        return {
+          id: `${Date.now()}-${index}-${asset.uri}`,
+          mimeType: attachment.mimeType ?? asset.mimeType ?? undefined,
+          name: attachment.name ?? asset.name,
+          path: attachment.path,
+          type: "document" as const,
+          uri: asset.uri,
+        };
+      });
+      appendComposerAttachments(nextAttachments, composerThreadId);
+      if (skippedFiles > 0) {
+        Alert.alert(
+          "Some files were skipped",
+          "Attach up to six items totaling 8 MB; add images through Photos.",
+        );
+      }
+    } catch (caught) {
+      Alert.alert("File attach failed", errorMessage(caught));
+    } finally {
+      isAttachingFilesRef.current = false;
+      setAttachingFiles(false);
     }
   }
 
@@ -2652,6 +2752,7 @@ export function ChatScreen({ initialPairingUrl }: ChatScreenProps = {}) {
       contextWindowUsage={contextWindowUsage}
       goal={activeThread?.goal ?? null}
       inputNativeID={CHAT_INPUT_NATIVE_ID}
+      isAttachingFile={isAttachingFiles}
       isAttachingImage={isAttachingImages}
       isLoadingMessages={isLoadingMessages}
       isRunning={isRunning}
@@ -2665,6 +2766,7 @@ export function ChatScreen({ initialPairingUrl }: ChatScreenProps = {}) {
         onPress: usesExpandedSidebar ? toggleThreadSidebar : openThreadDrawer,
       }}
       messages={messages}
+      onAttachFile={attachFilesFromDevice}
       onAttachImage={attachImagesFromGallery}
       onCancel={stopRun}
       onCollaborationModeChange={changeCollaborationMode}
@@ -2929,11 +3031,11 @@ function dismissKeyboardForWorkspacePreview() {
 }
 
 function promptAttachmentsForRequest(attachments: LocalPromptAttachment[]): ApiPromptAttachment[] {
-  return attachments.map(({ mimeType, name, path, url }) => ({
+  return attachments.map(({ mimeType, name, path, type, url }) => ({
     mimeType,
     name,
     path,
-    type: "image" as const,
+    type: type ?? "image",
     url,
   }));
 }
@@ -2981,6 +3083,7 @@ function localAttachmentFromPromptAttachment(
     mimeType: attachment.mimeType,
     name: attachment.name,
     path: attachment.path ?? uri,
+    type: attachment.type,
     uri,
     url: attachment.url,
   };

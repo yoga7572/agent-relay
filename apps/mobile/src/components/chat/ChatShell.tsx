@@ -41,11 +41,13 @@ export function ChatShell({
   collaborationMode,
   goal,
   inputNativeID,
+  isAttachingFile,
   isAttachingImage,
   isLoadingMessages,
   isRunning,
   leadingAction,
   messages,
+  onAttachFile,
   onAttachImage,
   onCancel,
   onCollaborationModeChange,
@@ -86,11 +88,13 @@ export function ChatShell({
   collaborationMode: ThreadCollaborationMode;
   goal?: ThreadGoal | null;
   inputNativeID: string;
+  isAttachingFile?: boolean;
   isAttachingImage: boolean;
   isLoadingMessages?: boolean;
   isRunning: boolean;
   leadingAction: ChatShellAction;
   messages: ChatMessage[];
+  onAttachFile?: () => Promise<void> | void;
   onAttachImage: () => Promise<void> | void;
   onCancel: () => void;
   onCollaborationModeChange: (mode: ThreadCollaborationMode) => void;
@@ -192,9 +196,11 @@ export function ChatShell({
                 inputEditable={composerInputEditable}
                 focusRequestKey={composerFocusRequestKey}
                 focusRecoveryKey={composerFocusRecoveryKey}
+                isAttachingFile={isAttachingFile}
                 isAttachingImage={isAttachingImage}
                 isRunning={isRunning}
                 nativeID={inputNativeID}
+                onAttachFile={onAttachFile}
                 onAttachImage={onAttachImage}
                 onCancel={onCancel}
                 onCollaborationModeChange={onCollaborationModeChange}

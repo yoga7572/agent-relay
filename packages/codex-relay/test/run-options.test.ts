@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 
-import { appServerFileMentionsFromPrompt, appServerTurnInput } from "../src/run-options.js";
+import {
+  appServerFileMentionsFromPrompt,
+  appServerTurnInput,
+  promptWithAttachmentReferences,
+} from "../src/run-options.js";
 
 describe("app-server file mentions", () => {
   it("sends mobile @file selections as structured app-server mentions", () => {
@@ -20,5 +24,38 @@ describe("app-server file mentions", () => {
         "[@one](file://src%2Fa.ts?kind=file) [@again](file://src%2Fa.ts?kind=file) [empty](file://?kind=file)",
       ),
     ).toEqual([{ type: "mention", name: "@one", path: "src/a.ts" }]);
+  });
+
+  it("maps materialized documents to protocol-supported mentions", () => {
+    const path = "/tmp/codex-relay/attachments/files/requirements.pdf";
+
+    const input = appServerTurnInput(
+      "Review this document",
+      [
+        {
+          mimeType: "application/pdf",
+          name: "requirements.pdf",
+          path,
+          type: "document",
+        },
+      ],
+      [],
+    );
+
+    expect(input).toEqual([
+      { type: "text", text: "Review this document", text_elements: [] },
+      { type: "mention", name: "requirements.pdf", path },
+    ]);
+    expect(input.some((item) => ["document", "file", "localFile"].includes(item.type))).toBe(false);
+    expect(
+      promptWithAttachmentReferences("Review this document", [
+        {
+          mimeType: "application/pdf",
+          name: "requirements.pdf",
+          path,
+          type: "document",
+        },
+      ]),
+    ).toContain("Attached document 1 (requirements.pdf)");
   });
 });

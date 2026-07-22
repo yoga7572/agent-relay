@@ -13,6 +13,7 @@ import {
   CreateWorkspaceWorktreeResponseSchema,
   DeleteThreadResponseSchema,
   ForkThreadRequestSchema,
+  FileAttachmentUploadResponseSchema,
   InterruptThreadRunResponseSchema,
   ImageAttachmentUploadResponseSchema,
   ListModelsResponseSchema,
@@ -66,6 +67,7 @@ import {
   type CreateWorkspaceWorktreeResponse,
   type DeleteThreadResponse,
   type ForkThreadRequest,
+  type FileAttachmentUploadResponse,
   type ImageAttachmentUploadResponse,
   type ListModelsResponse,
   type ListQueuedThreadInputsResponse,
@@ -1456,6 +1458,29 @@ export async function uploadImageAttachments(
       body: formData as never,
     },
     ImageAttachmentUploadResponseSchema.parse,
+    { jsonContentType: false },
+  );
+}
+
+export async function uploadFileAttachments(
+  files: Array<{ mimeType?: string; name: string; uri: string }>,
+): Promise<FileAttachmentUploadResponse> {
+  const formData = new FormData();
+  files.forEach((file) => {
+    formData.append("files", {
+      name: file.name,
+      type: file.mimeType ?? "application/octet-stream",
+      uri: file.uri,
+    } as never);
+  });
+
+  return request(
+    apiPaths.fileAttachments,
+    {
+      method: "POST",
+      body: formData as never,
+    },
+    FileAttachmentUploadResponseSchema.parse,
     { jsonContentType: false },
   );
 }

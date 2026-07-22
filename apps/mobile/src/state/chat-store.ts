@@ -21,6 +21,7 @@ type ConnectionState = "checking" | "connected" | "offline";
 export type ComposerAttachment = {
   id: string;
   name?: string;
+  type?: "document" | "image";
   uri: string;
 };
 

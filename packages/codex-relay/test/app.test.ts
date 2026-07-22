@@ -2839,6 +2839,33 @@ describe("Agent Relay server routes", () => {
     }
   });
 
+  it("uploads documents as relay-local attachment paths", async () => {
+    const app = createApp({ codex: createMockCodex(), workspacePath: "/tmp/codex-relay" });
+    const formData = new FormData();
+    formData.append(
+      "files",
+      new Blob([Buffer.from("# Requirements\n")], { type: "text/markdown" }),
+      "requirements.md",
+    );
+
+    const response = await app.request("/v1/attachments/files", {
+      method: "POST",
+      body: formData,
+    });
+    const body = await response.json();
+
+    expect(response.status).toBe(201);
+    expect(body.attachments).toEqual([
+      expect.objectContaining({
+        mimeType: "text/markdown",
+        name: "requirements.md",
+        path: expect.stringMatching(/\/attachments\/files\/.+\.md$/),
+        type: "document",
+      }),
+    ]);
+    expect(body.attachments[0]).not.toHaveProperty("url");
+  });
+
   it("normalizes markdown skill mentions from app-server user message history", async () => {
     const workspacePath = await mkdtemp(join(tmpdir(), "codex-relay-workspace-"));
     const now = Date.now() / 1000;

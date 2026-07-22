@@ -240,6 +240,7 @@ export const ChatComposer = memo(function ChatComposer({
   focusRequestKey,
   focusRecoveryKey,
   inputEditable,
+  isAttachingFile = false,
   isAttachingImage,
   isRunning,
   goal,
@@ -250,6 +251,7 @@ export const ChatComposer = memo(function ChatComposer({
   collaborationMode,
   queuedPrompts,
   onAddPlanContext,
+  onAttachFile,
   onAttachImage,
   onCancel,
   onCollaborationModeChange,
@@ -279,6 +281,7 @@ export const ChatComposer = memo(function ChatComposer({
   focusRequestKey?: number;
   focusRecoveryKey?: number | string;
   inputEditable?: boolean;
+  isAttachingFile?: boolean;
   isAttachingImage: boolean;
   isRunning: boolean;
   goal?: ThreadGoal | null;
@@ -289,6 +292,7 @@ export const ChatComposer = memo(function ChatComposer({
   collaborationMode: ThreadCollaborationMode;
   queuedPrompts: QueuedComposerPrompt[];
   onAddPlanContext?: (context: string) => void;
+  onAttachFile?: () => Promise<void> | void;
   onAttachImage: () => Promise<void> | void;
   onCancel: () => void;
   onCollaborationModeChange: (mode: ThreadCollaborationMode) => void;
@@ -360,7 +364,7 @@ export const ChatComposer = memo(function ChatComposer({
   const isInputEditable = inputEditable ?? !disabled;
   const hasMessageContent =
     Boolean(value.trim()) || attachments.length > 0 || selectedSkills.length > 0;
-  const isAttachBusy = isAttachingImage || isAttachLaunchPending;
+  const isAttachBusy = isAttachingFile || isAttachingImage || isAttachLaunchPending;
   const canSend = hasMessageContent && !disabled && !sendDisabled && !isAttachBusy;
   const canStop = isRunning && !hasMessageContent;
   const showSendButton = !isRunning || hasMessageContent;
@@ -486,7 +490,7 @@ export const ChatComposer = memo(function ChatComposer({
     }
   }, [selectedSkills, skills, value]);
 
-  function attachFromSheet() {
+  function attachFromSheet(attach: () => Promise<void> | void) {
     if (isAttachBusy) {
       return;
     }
@@ -495,7 +499,7 @@ export const ChatComposer = memo(function ChatComposer({
     setAttachLaunchPending(true);
     closeAddSheet();
     attachLaunchTimeoutRef.current = setTimeout(() => {
-      Promise.resolve(onAttachImage()).finally(() => setAttachLaunchPending(false));
+      Promise.resolve(attach()).finally(() => setAttachLaunchPending(false));
     }, ATTACH_SHEET_DISMISS_DELAY_MS);
   }
 
@@ -1201,8 +1205,18 @@ export const ChatComposer = memo(function ChatComposer({
           title="Photos"
           subtitle={isAttachBusy ? "Opening photo library" : "Choose images from your library"}
           disabled={isAttachBusy}
-          onPress={attachFromSheet}
+          onPress={() => attachFromSheet(onAttachImage)}
         />
+        {onAttachFile ? (
+          <SheetActionRow
+            accessibilityLabel="Add documents from device"
+            icon="file"
+            title="Documents"
+            subtitle={isAttachBusy ? "Opening document browser" : "Choose files from this device"}
+            disabled={isAttachBusy}
+            onPress={() => attachFromSheet(onAttachFile)}
+          />
+        ) : null}
         <SheetActionRow
           accessibilityLabel={goal ? "Edit goal" : "Set goal"}
           icon="goal"
@@ -2311,18 +2325,22 @@ const AttachmentRail = memo(function AttachmentRail({
       {attachments.map((attachment, index) => (
         <View key={attachment.id} style={styles.attachmentChip}>
           <View style={styles.attachmentChipIcon}>
-            <Image
-              source={{ uri: attachment.uri }}
-              contentFit="cover"
-              style={styles.attachmentChipImage}
-            />
+            {attachment.type === "document" ? (
+              <Icon name="file" size={16} tintColor={textSecondaryColor} />
+            ) : (
+              <Image
+                source={{ uri: attachment.uri }}
+                contentFit="cover"
+                style={styles.attachmentChipImage}
+              />
+            )}
           </View>
           <Text numberOfLines={1} style={[styles.attachmentChipLabel, { color: textColor }]}>
-            {attachment.name ?? "image.png"}
+            {attachment.name ?? (attachment.type === "document" ? "document" : "image.png")}
           </Text>
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel={`Remove image ${index + 1}`}
+            accessibilityLabel={`Remove ${attachment.type === "document" ? "document" : "image"} ${index + 1}`}
             hitSlop={8}
             onPress={() => {
               hapticSelection();

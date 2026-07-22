@@ -1,19 +1,21 @@
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
-import { basename, extname, isAbsolute, join, relative, resolve } from "node:path";
+import { basename, extname, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { apiPaths } from "./api-schema.js";
 import { codexRelayDataPath } from "./paths.js";
 
 export const IMAGE_ATTACHMENT_MAX_BYTES = 8 * 1024 * 1024;
+export const FILE_ATTACHMENT_MAX_BYTES = 8 * 1024 * 1024;
 
 export const LOCAL_MARKDOWN_IMAGE_PATTERN = /!\[([^\]]*)\]\(([^)]*)\)/g;
 
 export const LOCAL_IMAGE_REFERENCE_PATTERN = /\.(gif|heic|heif|jpe?g|png|webp)$/i;
 
 export const imageAttachmentDirectory = codexRelayDataPath("attachments/images");
+export const fileAttachmentDirectory = codexRelayDataPath("attachments/files");
 
 export function agentMessageParts(text: string) {
   const imageReferences = localMarkdownImageReferences(text);
@@ -120,6 +122,30 @@ export async function saveUploadedImageAttachment(file: File) {
     path: filePath,
     type: "image" as const,
     url: imageAttachmentUrl(attachmentId, filePath),
+  };
+}
+
+export async function saveUploadedFileAttachment(file: File) {
+  if (file.type.startsWith("image/")) {
+    throw new Error("Image files must use the image attachment endpoint.");
+  }
+  if (file.size > FILE_ATTACHMENT_MAX_BYTES) {
+    throw new Error(`File ${file.name || "attachment"} is too large.`);
+  }
+  if (file.size === 0) {
+    throw new Error(`File ${file.name || "attachment"} is empty.`);
+  }
+
+  const name = safeUploadedFileName(file.name);
+  const attachmentId = `${Date.now()}-${randomUUID()}${safeFileExtension(name)}`;
+  const filePath = resolve(fileAttachmentDirectory, attachmentId);
+  await mkdir(fileAttachmentDirectory, { recursive: true });
+  await writeFile(filePath, Buffer.from(await file.arrayBuffer()));
+  return {
+    mimeType: file.type || undefined,
+    name,
+    path: filePath,
+    type: "document" as const,
   };
 }
 
@@ -257,6 +283,23 @@ export function imageExtension(name: string | undefined, mimeType: string | unde
     default:
       return ".jpg";
   }
+}
+
+function safeUploadedFileName(name: string | undefined) {
+  const normalized = (name ?? "document").replaceAll("\\", "/");
+  const safeName = [...basename(normalized)]
+    .filter((character) => {
+      const codePoint = character.codePointAt(0) ?? 0;
+      return codePoint >= 32 && codePoint !== 127;
+    })
+    .join("")
+    .trim();
+  return safeName.slice(0, 160) || "document";
+}
+
+function safeFileExtension(name: string) {
+  const extension = extname(name).toLowerCase();
+  return /^\.[a-z0-9][a-z0-9._-]{0,15}$/.test(extension) ? extension : "";
 }
 
 export function localImageFilePath(path: string) {

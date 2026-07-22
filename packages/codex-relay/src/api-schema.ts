@@ -205,19 +205,35 @@ export const ThreadGoalSchema = z.object({
 });
 
 const PromptAttachmentBaseSchema = z.object({
-  type: z.literal("image"),
-  mimeType: z.string().trim().startsWith("image/").optional(),
+  type: z.enum(["image", "document"]),
+  mimeType: z.string().trim().min(1).optional(),
   name: z.string().trim().min(1).max(160).optional(),
   path: z.string().trim().min(1).optional(),
   url: z.string().trim().min(1).optional(),
 });
 
-export const PromptAttachmentSchema = PromptAttachmentBaseSchema.refine(
-  (attachment) => Boolean(attachment.path || attachment.url),
-  {
-    message: "Image attachments require path or url.",
-  },
-);
+export const PromptAttachmentSchema = PromptAttachmentBaseSchema.superRefine((attachment, ctx) => {
+  if (!attachment.path && !attachment.url) {
+    ctx.addIssue({
+      code: "custom",
+      message: "Attachments require path or url.",
+    });
+  }
+  if (attachment.type === "image" && attachment.mimeType?.startsWith("image/") === false) {
+    ctx.addIssue({
+      code: "custom",
+      message: "Image attachment mimeType must start with image/.",
+      path: ["mimeType"],
+    });
+  }
+  if (attachment.type === "document" && !attachment.path) {
+    ctx.addIssue({
+      code: "custom",
+      message: "Document attachments require a materialized local path.",
+      path: ["path"],
+    });
+  }
+});
 
 export const PromptSkillSchema = AgentSkillSchema.pick({
   name: true,
@@ -859,9 +875,27 @@ export const ImageAttachmentUploadResponseSchema = z.object({
         path: true,
         type: true,
         url: true,
-      }).required({
+      }).extend({
+        mimeType: z.string().trim().startsWith("image/").optional(),
+        path: z.string().trim().min(1),
+        type: z.literal("image"),
+        url: z.string().trim().min(1),
+      }),
+    )
+    .max(6),
+});
+
+export const FileAttachmentUploadResponseSchema = z.object({
+  attachments: z
+    .array(
+      PromptAttachmentBaseSchema.pick({
+        mimeType: true,
+        name: true,
         path: true,
-        url: true,
+        type: true,
+      }).extend({
+        path: z.string().trim().min(1),
+        type: z.literal("document"),
       }),
     )
     .max(6),
@@ -1161,6 +1195,7 @@ export type RunThreadRequest = z.infer<typeof RunThreadRequestSchema>;
 export type StreamThreadRunRequest = z.infer<typeof StreamThreadRunRequestSchema>;
 export type RunThreadResponse = z.infer<typeof RunThreadResponseSchema>;
 export type ImageAttachmentUploadResponse = z.infer<typeof ImageAttachmentUploadResponseSchema>;
+export type FileAttachmentUploadResponse = z.infer<typeof FileAttachmentUploadResponseSchema>;
 export type QueuedThreadInput = z.infer<typeof QueuedThreadInputSchema>;
 export type ActiveTurnBehavior = z.infer<typeof ActiveTurnBehaviorSchema>;
 export type SubmitThreadInputResponse = z.infer<typeof SubmitThreadInputResponseSchema>;
@@ -1426,6 +1461,7 @@ export const apiPaths = {
   workspaceTerminalResize: (sessionId: string) =>
     `/v1/workspace/terminal/sessions/${encodeURIComponent(sessionId)}/resize`,
   workspaceTailscaleServe: "/v1/workspace/tailscale/serve",
+  fileAttachments: "/v1/attachments/files",
   imageAttachments: "/v1/attachments/images",
   imageAttachment: (attachmentId: string) =>
     `/v1/attachments/images/${encodeURIComponent(attachmentId)}`,
@@ -2223,8 +2259,8 @@ export function createOpenApiDocument() {
           type: "object",
           required: ["type"],
           properties: {
-            type: { type: "string", const: "image" },
-            mimeType: { type: "string", pattern: "^image/" },
+            type: { type: "string", enum: ["image", "document"] },
+            mimeType: { type: "string", minLength: 1 },
             name: { type: "string", maxLength: 160 },
             path: { type: "string" },
             url: { type: "string" },
