@@ -3,11 +3,13 @@ import type {
   CheckoutWorkspaceBranchRequest,
   CommitPushWorkspaceRequest,
   CreateThreadRequest,
+  ForkThreadRequest,
   ListQueuedThreadInputsResponse,
   ListThreadsResponse,
   QueuedThreadInput,
   RuntimePreferences,
   RuntimePreferencesResponse,
+  ReviewThreadRequest,
   StatusResponse,
   StreamThreadRunEvent,
   ThreadDetailResponse,
@@ -192,8 +194,12 @@ export async function archiveThreadServerState(queryClient: QueryClient, threadI
   return response;
 }
 
-export async function forkThreadServerState(queryClient: QueryClient, threadId: string) {
-  const response = await forkThread(threadId);
+export async function forkThreadServerState(
+  queryClient: QueryClient,
+  threadId: string,
+  body: ForkThreadRequest = {},
+) {
+  const response = await forkThread(threadId, body);
   setThreadDetailState(queryClient, response.thread, response.messages);
   upsertThreadState(queryClient, response.thread);
   return response;
@@ -209,11 +215,12 @@ export async function renameThreadServerState(
   return response;
 }
 
-export async function reviewThreadServerState(queryClient: QueryClient, threadId: string) {
-  const response = await reviewThread(threadId, {
-    delivery: "detached",
-    target: { type: "uncommittedChanges" },
-  });
+export async function reviewThreadServerState(
+  queryClient: QueryClient,
+  threadId: string,
+  body: ReviewThreadRequest,
+) {
+  const response = await reviewThread(threadId, body);
   setThreadDetailState(queryClient, response.thread, response.messages);
   upsertThreadState(queryClient, response.thread);
   return response;

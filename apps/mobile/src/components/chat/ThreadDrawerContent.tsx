@@ -1,7 +1,13 @@
 import { LegendList, type LegendListRenderItemProps } from "@legendapp/list/react-native";
 import { useSelector } from "@legendapp/state/react";
 import { useMutation, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
-import type { AgentProviderName, ThreadSummary } from "codex-relay/api-schema";
+import type {
+  AgentProviderName,
+  ForkThreadRequest,
+  ReviewThreadRequest,
+  ThreadDetailResponse,
+  ThreadSummary,
+} from "codex-relay/api-schema";
 import { router } from "expo-router";
 import type { Drawer } from "expo-router/drawer";
 import type { ComponentProps } from "react";
@@ -33,8 +39,10 @@ import {
   AppBottomSheet,
   AppBottomSheetTextInput,
   SheetActionRow,
+  SheetSelectedDot,
 } from "@/components/ui/bottom-sheet";
 import { Button } from "@/components/ui/button";
+import type { AppIconName } from "@/components/ui/icon";
 import { Icon } from "@/components/ui/icon";
 import { Text } from "@/components/ui/text";
 import { codexRelayRepositoryUrl } from "@/constants/links";
@@ -43,6 +51,13 @@ import { useTheme } from "@/hooks/use-theme";
 import { providerFromThreadId, providerLabel, providerTint } from "@/lib/agent-provider";
 import { hasCodexRelaySession } from "@/lib/codex-relay-api";
 import { hapticLightImpact, hapticSelection, hapticSuccess } from "@/lib/haptics";
+import {
+  createForkThreadRequest,
+  createReviewThreadRequest,
+  existingThreadTurnIds,
+  type ForkPoint,
+  type ReviewTargetType,
+} from "@/lib/thread-lifecycle-request";
 import {
   archiveThreadServerState,
   createThreadServerState,
@@ -91,6 +106,38 @@ type WorkspaceBrowser = {
 type WorkspaceBrowserRow =
   | { id: string; kind: "parent"; path: string }
   | { id: string; kind: "directory"; name: string; path: string };
+
+const reviewTargetOptions: readonly {
+  icon: AppIconName;
+  subtitle: string;
+  title: string;
+  type: ReviewTargetType;
+}[] = [
+  {
+    icon: "fileDiff",
+    subtitle: "Review staged, unstaged, and untracked workspace changes.",
+    title: "Uncommitted changes",
+    type: "uncommittedChanges",
+  },
+  {
+    icon: "branch",
+    subtitle: "Compare the current branch with a named base branch.",
+    title: "Base branch",
+    type: "baseBranch",
+  },
+  {
+    icon: "copy",
+    subtitle: "Review one commit by SHA.",
+    title: "Commit",
+    type: "commit",
+  },
+  {
+    icon: "controls",
+    subtitle: "Provide free-form review instructions.",
+    title: "Custom",
+    type: "custom",
+  },
+];
 
 type ThreadDrawerUiState = {
   canRenderThreadList: boolean;
@@ -210,7 +257,8 @@ export function ThreadDrawerContent(props: ThreadDrawerContentProps) {
     },
   });
   const forkThreadMutation = useMutation({
-    mutationFn: (threadId: string) => forkThreadServerState(queryClient, threadId),
+    mutationFn: (input: { request: ForkThreadRequest; threadId: string }) =>
+      forkThreadServerState(queryClient, input.threadId, input.request),
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: serverStateKeys.threads() });
     },
@@ -223,12 +271,17 @@ export function ThreadDrawerContent(props: ThreadDrawerContentProps) {
     },
   });
   const reviewThreadMutation = useMutation({
-    mutationFn: (threadId: string) => reviewThreadServerState(queryClient, threadId),
+    mutationFn: (input: { request: ReviewThreadRequest; threadId: string }) =>
+      reviewThreadServerState(queryClient, input.threadId, input.request),
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: serverStateKeys.threads() });
     },
   });
   const [threadActionThread, setThreadActionThread] = useState<ThreadSummary>();
+  const [threadActionTurns, setThreadActionTurns] = useState<{
+    threadId: string;
+    turnIds: string[];
+  }>();
   const [threadNameDraft, setThreadNameDraft] = useState("");
   const activeThreadId = useSelector(() => chatStore$.activeThreadId.get());
   const statusQuery = useQuery({
@@ -362,30 +415,59 @@ export function ThreadDrawerContent(props: ThreadDrawerContentProps) {
     workspacePath,
   });
 
-  const openThreadActions = useCallback((thread: ThreadSummary) => {
-    hapticSelection();
-    setThreadActionThread(thread);
-    setThreadNameDraft(thread.title);
-  }, []);
-
-  const forkSelectedThread = useCallback(async () => {
-    if (!threadActionThread || forkThreadMutation.isPending) {
-      return;
-    }
-    try {
-      const response = await forkThreadMutation.mutateAsync(threadActionThread.id);
-      setThreadActionThread(undefined);
-      setActiveThread(response.thread.id);
-      setConnection("connected");
-      hapticSuccess();
-      props.navigation.closeDrawer();
-    } catch (caught) {
-      Alert.alert(
-        "Unable to fork thread",
-        caught instanceof Error ? caught.message : "The Codex app-server rejected this fork.",
+  const openThreadActions = useCallback(
+    (thread: ThreadSummary) => {
+      hapticSelection();
+      const cachedDetail = queryClient.getQueryData<ThreadDetailResponse>(
+        serverStateKeys.thread(thread.id),
       );
-    }
-  }, [forkThreadMutation, props.navigation, threadActionThread]);
+      setThreadActionThread(thread);
+      setThreadActionTurns({
+        threadId: thread.id,
+        turnIds: existingThreadTurnIds(cachedDetail?.messages ?? []),
+      });
+      setThreadNameDraft(thread.title);
+      void fetchThreadState(queryClient, thread.id)
+        .then((response) => {
+          setThreadActionTurns((current) =>
+            current?.threadId === thread.id
+              ? {
+                  threadId: thread.id,
+                  turnIds: existingThreadTurnIds(response.messages),
+                }
+              : current,
+          );
+        })
+        .catch(() => undefined);
+    },
+    [queryClient],
+  );
+
+  const forkSelectedThread = useCallback(
+    async (request: ForkThreadRequest) => {
+      if (!threadActionThread || forkThreadMutation.isPending) {
+        return;
+      }
+      try {
+        const response = await forkThreadMutation.mutateAsync({
+          request,
+          threadId: threadActionThread.id,
+        });
+        setThreadActionThread(undefined);
+        setThreadActionTurns(undefined);
+        setActiveThread(response.thread.id);
+        setConnection("connected");
+        hapticSuccess();
+        props.navigation.closeDrawer();
+      } catch (caught) {
+        Alert.alert(
+          "Unable to fork thread",
+          caught instanceof Error ? caught.message : "The Codex app-server rejected this fork.",
+        );
+      }
+    },
+    [forkThreadMutation, props.navigation, threadActionThread],
+  );
 
   const renameSelectedThread = useCallback(async () => {
     const name = threadNameDraft.trim();
@@ -415,28 +497,36 @@ export function ThreadDrawerContent(props: ThreadDrawerContentProps) {
     }
     const thread = threadActionThread;
     setThreadActionThread(undefined);
+    setThreadActionTurns(undefined);
     confirmArchiveThread(thread);
   }, [confirmArchiveThread, threadActionThread]);
 
-  const reviewSelectedThread = useCallback(async () => {
-    if (!threadActionThread || reviewThreadMutation.isPending) {
-      return;
-    }
-    try {
-      const response = await reviewThreadMutation.mutateAsync(threadActionThread.id);
-      setThreadActionThread(undefined);
-      setActiveThread(response.reviewThreadId);
-      requestThreadStreamReconnect(response.reviewThreadId);
-      setConnection("connected");
-      hapticSuccess();
-      props.navigation.closeDrawer();
-    } catch (caught) {
-      Alert.alert(
-        "Unable to start review",
-        caught instanceof Error ? caught.message : "The Codex app-server rejected this review.",
-      );
-    }
-  }, [props.navigation, reviewThreadMutation, threadActionThread]);
+  const reviewSelectedThread = useCallback(
+    async (request: ReviewThreadRequest) => {
+      if (!threadActionThread || reviewThreadMutation.isPending) {
+        return;
+      }
+      try {
+        const response = await reviewThreadMutation.mutateAsync({
+          request,
+          threadId: threadActionThread.id,
+        });
+        setThreadActionThread(undefined);
+        setThreadActionTurns(undefined);
+        setActiveThread(response.reviewThreadId);
+        requestThreadStreamReconnect(response.reviewThreadId);
+        setConnection("connected");
+        hapticSuccess();
+        props.navigation.closeDrawer();
+      } catch (caught) {
+        Alert.alert(
+          "Unable to start review",
+          caught instanceof Error ? caught.message : "The Codex app-server rejected this review.",
+        );
+      }
+    },
+    [props.navigation, reviewThreadMutation, threadActionThread],
+  );
 
   const renderDrawerRow = useCallback(
     ({ item }: LegendListRenderItemProps<DrawerRow>) => (
@@ -539,12 +629,20 @@ export function ThreadDrawerContent(props: ThreadDrawerContentProps) {
         }
         nameDraft={threadNameDraft}
         onArchive={archiveSelectedThread}
-        onClose={() => setThreadActionThread(undefined)}
-        onFork={() => void forkSelectedThread()}
+        onClose={() => {
+          setThreadActionThread(undefined);
+          setThreadActionTurns(undefined);
+        }}
+        onFork={(request) => void forkSelectedThread(request)}
         onNameChange={setThreadNameDraft}
         onRename={() => void renameSelectedThread()}
-        onReview={() => void reviewSelectedThread()}
+        onReview={(request) => void reviewSelectedThread(request)}
         thread={threadActionThread}
+        turnIds={
+          threadActionTurns && threadActionTurns.threadId === threadActionThread?.id
+            ? threadActionTurns.turnIds
+            : []
+        }
       />
       {props.showResizeHandle ? (
         <GestureDetector gesture={sidebarResizeGesture}>
@@ -1046,88 +1144,390 @@ function ThreadActionsSheet({
   onRename,
   onReview,
   thread,
+  turnIds,
 }: {
   busy: boolean;
   nameDraft: string;
   onArchive: () => void;
   onClose: () => void;
-  onFork: () => void;
+  onFork: (request: ForkThreadRequest) => void;
   onNameChange: (value: string) => void;
   onRename: () => void;
-  onReview: () => void;
+  onReview: (request: ReviewThreadRequest) => void;
   thread: ThreadSummary | undefined;
+  turnIds: string[];
 }) {
   const theme = useTheme();
+  const [forkPoint, setForkPoint] = useState<ForkPoint>("latest");
+  const [lastTurnId, setLastTurnId] = useState("");
+  const [lifecycleError, setLifecycleError] = useState<string>();
+  const [reviewDelivery, setReviewDelivery] = useState<ReviewThreadRequest["delivery"]>("detached");
+  const [reviewTargetType, setReviewTargetType] = useState<ReviewTargetType>("uncommittedChanges");
+  const [reviewValue, setReviewValue] = useState("");
+  const [view, setView] = useState<"actions" | "fork" | "review">("actions");
   const provider = thread ? (thread.provider ?? providerFromThreadId(thread.id)) : undefined;
   const supportsCodexLifecycle = !provider || provider === "codex";
   const lifecycleSubtitle = supportsCodexLifecycle
     ? undefined
     : "This action is available for Codex app-server threads.";
+  const reviewNeedsValue = reviewTargetType !== "uncommittedChanges";
+  const selectedTurnIds = turnIds.slice(-6).reverse();
+
+  useEffect(() => {
+    setForkPoint("latest");
+    setLastTurnId("");
+    setLifecycleError(undefined);
+    setReviewDelivery("detached");
+    setReviewTargetType("uncommittedChanges");
+    setReviewValue("");
+    setView("actions");
+  }, [thread?.id]);
+
+  function openForkOptions() {
+    setForkPoint("latest");
+    setLastTurnId(turnIds.at(-1) ?? "");
+    setLifecycleError(undefined);
+    setView("fork");
+  }
+
+  function openReviewOptions() {
+    setReviewDelivery("detached");
+    setReviewTargetType("uncommittedChanges");
+    setReviewValue("");
+    setLifecycleError(undefined);
+    setView("review");
+  }
+
+  function submitFork() {
+    try {
+      onFork(createForkThreadRequest({ lastTurnId, point: forkPoint }));
+    } catch (caught) {
+      setLifecycleError(lifecycleRequestError(caught));
+    }
+  }
+
+  function submitReview() {
+    try {
+      onReview(
+        createReviewThreadRequest({
+          delivery: reviewDelivery,
+          targetType: reviewTargetType,
+          value: reviewValue,
+        }),
+      );
+    } catch (caught) {
+      setLifecycleError(lifecycleRequestError(caught));
+    }
+  }
+
+  function backToActions() {
+    setLifecycleError(undefined);
+    setView("actions");
+  }
 
   return (
     <AppBottomSheet
+      backAccessibilityLabel="Back to thread actions"
+      onBack={view === "actions" ? undefined : backToActions}
       onClose={onClose}
-      scrollable={false}
+      scrollable={view !== "actions"}
       subtitle={thread?.title}
-      title="Thread actions"
+      title={
+        view === "fork" ? "Fork thread" : view === "review" ? "Review changes" : "Thread actions"
+      }
       visible={Boolean(thread)}
     >
-      <View style={styles.threadActionNameBlock}>
-        <AppBottomSheetTextInput
-          accessibilityLabel="Thread name"
-          editable={!busy && supportsCodexLifecycle}
-          maxLength={120}
-          onChangeText={onNameChange}
-          placeholder="Thread name"
-          placeholderTextColor={theme.textSecondary}
-          returnKeyType="done"
-          onSubmitEditing={onRename}
-          style={[
-            styles.threadActionNameInput,
-            {
-              backgroundColor: theme.background,
-              borderColor: theme.backgroundSelected,
-              color: theme.text,
-            },
-          ]}
-          value={nameDraft}
-        />
-      </View>
-      <SheetActionRow
-        accessibilityLabel="Save thread name"
-        disabled={busy || !supportsCodexLifecycle || !nameDraft.trim()}
-        icon="newChat"
-        onPress={onRename}
-        subtitle={lifecycleSubtitle}
-        title="Save name"
-      />
-      <SheetActionRow
-        accessibilityLabel="Fork thread"
-        disabled={busy || !supportsCodexLifecycle}
-        icon="copy"
-        onPress={onFork}
-        subtitle={lifecycleSubtitle ?? "Create a new thread with this conversation context."}
-        title="Fork thread"
-      />
-      <SheetActionRow
-        accessibilityLabel="Review uncommitted changes"
-        disabled={busy || !supportsCodexLifecycle}
-        icon="fileDiff"
-        onPress={onReview}
-        subtitle={lifecycleSubtitle ?? "Start a detached Codex review of local changes."}
-        title="Review changes"
-      />
-      <SheetActionRow
-        accessibilityLabel="Archive thread"
-        disabled={busy}
-        icon="archive"
-        iconTintColor="#F08A78"
-        onPress={onArchive}
-        subtitle="Hide this thread from the active list."
-        title="Archive thread"
-      />
+      {view === "actions" ? (
+        <>
+          <View style={styles.threadActionNameBlock}>
+            <AppBottomSheetTextInput
+              accessibilityLabel="Thread name"
+              editable={!busy && supportsCodexLifecycle}
+              maxLength={120}
+              onChangeText={onNameChange}
+              placeholder="Thread name"
+              placeholderTextColor={theme.textSecondary}
+              returnKeyType="done"
+              onSubmitEditing={onRename}
+              style={[
+                styles.threadActionNameInput,
+                {
+                  backgroundColor: theme.background,
+                  borderColor: theme.backgroundSelected,
+                  color: theme.text,
+                },
+              ]}
+              value={nameDraft}
+            />
+          </View>
+          <SheetActionRow
+            accessibilityLabel="Save thread name"
+            disabled={busy || !supportsCodexLifecycle || !nameDraft.trim()}
+            icon="newChat"
+            onPress={onRename}
+            subtitle={lifecycleSubtitle}
+            title="Save name"
+          />
+          <SheetActionRow
+            accessibilityLabel="Configure thread fork"
+            disabled={busy || !supportsCodexLifecycle}
+            icon="copy"
+            onPress={openForkOptions}
+            subtitle={
+              lifecycleSubtitle ?? "Fork the latest context or stop at an explicit lastTurnId."
+            }
+            title="Fork thread"
+          />
+          <SheetActionRow
+            accessibilityLabel="Configure code review"
+            disabled={busy || !supportsCodexLifecycle}
+            icon="fileDiff"
+            onPress={openReviewOptions}
+            subtitle={
+              lifecycleSubtitle ?? "Choose the review target and inline or detached delivery."
+            }
+            title="Review changes"
+          />
+          <SheetActionRow
+            accessibilityLabel="Archive thread"
+            disabled={busy}
+            icon="archive"
+            iconTintColor="#F08A78"
+            onPress={onArchive}
+            subtitle="Hide this thread from the active list."
+            title="Archive thread"
+          />
+        </>
+      ) : view === "fork" ? (
+        <View style={styles.threadLifecycleContent}>
+          <View style={styles.threadLifecycleSection}>
+            <Text style={[styles.threadLifecycleLabel, { color: theme.text }]}>Fork point</Text>
+            <SheetActionRow
+              accessibilityLabel="Fork from latest context"
+              disabled={busy}
+              icon="copy"
+              onPress={() => {
+                setForkPoint("latest");
+                setLifecycleError(undefined);
+              }}
+              selected={forkPoint === "latest"}
+              subtitle="Omit lastTurnId and use the latest conversation context."
+              title="Latest context"
+              trailing={<SheetSelectedDot selected={forkPoint === "latest"} />}
+            />
+            <SheetActionRow
+              accessibilityLabel="Fork after a specific turn"
+              disabled={busy}
+              icon="branch"
+              onPress={() => {
+                setForkPoint("turn");
+                setLifecycleError(undefined);
+              }}
+              selected={forkPoint === "turn"}
+              subtitle="Pass an existing turn as the explicit lastTurnId."
+              title="Specific turn"
+              trailing={<SheetSelectedDot selected={forkPoint === "turn"} />}
+            />
+          </View>
+
+          {forkPoint === "turn" ? (
+            <View style={styles.threadLifecycleSection}>
+              <Text style={[styles.threadLifecycleLabel, { color: theme.text }]}>lastTurnId</Text>
+              <AppBottomSheetTextInput
+                accessibilityLabel="Last turn id"
+                autoCapitalize="none"
+                autoCorrect={false}
+                editable={!busy}
+                onChangeText={(value) => {
+                  setLastTurnId(value);
+                  setLifecycleError(undefined);
+                }}
+                placeholder="turn id"
+                placeholderTextColor={theme.textSecondary}
+                style={[
+                  styles.threadLifecycleInput,
+                  {
+                    backgroundColor: theme.background,
+                    borderColor: theme.backgroundSelected,
+                    color: theme.text,
+                  },
+                ]}
+                value={lastTurnId}
+              />
+              {selectedTurnIds.length > 0 ? (
+                <View style={styles.threadLifecycleSuggestions}>
+                  {selectedTurnIds.map((turnId, index) => (
+                    <SheetActionRow
+                      key={turnId}
+                      accessibilityLabel={`Use turn ${turnId}`}
+                      disabled={busy}
+                      icon="chevronRight"
+                      onPress={() => {
+                        setLastTurnId(turnId);
+                        setLifecycleError(undefined);
+                      }}
+                      selected={lastTurnId === turnId}
+                      subtitle={turnId}
+                      title={index === 0 ? "Latest recorded turn" : `Earlier turn ${index}`}
+                      trailing={<SheetSelectedDot selected={lastTurnId === turnId} />}
+                    />
+                  ))}
+                </View>
+              ) : (
+                <Text style={[styles.threadLifecycleHint, { color: theme.textSecondary }]}>
+                  No turn IDs are cached yet. Paste an existing lastTurnId from this thread.
+                </Text>
+              )}
+            </View>
+          ) : null}
+
+          {lifecycleError ? (
+            <Text accessibilityRole="alert" style={styles.threadLifecycleError}>
+              {lifecycleError}
+            </Text>
+          ) : null}
+          <SheetActionRow
+            accessibilityLabel="Fork thread now"
+            disabled={busy || (forkPoint === "turn" && !lastTurnId.trim())}
+            icon="copy"
+            onPress={submitFork}
+            selected
+            subtitle={
+              forkPoint === "latest" ? "Use latest context." : `Stop after ${lastTurnId.trim()}.`
+            }
+            title="Fork now"
+          />
+        </View>
+      ) : (
+        <View style={styles.threadLifecycleContent}>
+          <View style={styles.threadLifecycleSection}>
+            <Text style={[styles.threadLifecycleLabel, { color: theme.text }]}>Review target</Text>
+            {reviewTargetOptions.map((option) => (
+              <SheetActionRow
+                key={option.type}
+                accessibilityLabel={`Review ${option.title}`}
+                disabled={busy}
+                icon={option.icon}
+                onPress={() => {
+                  setReviewTargetType(option.type);
+                  setReviewValue("");
+                  setLifecycleError(undefined);
+                }}
+                selected={reviewTargetType === option.type}
+                subtitle={option.subtitle}
+                title={option.title}
+                trailing={<SheetSelectedDot selected={reviewTargetType === option.type} />}
+              />
+            ))}
+          </View>
+
+          {reviewNeedsValue ? (
+            <View style={styles.threadLifecycleSection}>
+              <Text style={[styles.threadLifecycleLabel, { color: theme.text }]}>
+                {reviewTargetValueLabel(reviewTargetType)}
+              </Text>
+              <AppBottomSheetTextInput
+                accessibilityLabel={reviewTargetValueLabel(reviewTargetType)}
+                autoCapitalize="none"
+                autoCorrect={false}
+                editable={!busy}
+                multiline={reviewTargetType === "custom"}
+                onChangeText={(value) => {
+                  setReviewValue(value);
+                  setLifecycleError(undefined);
+                }}
+                placeholder={reviewTargetValuePlaceholder(reviewTargetType)}
+                placeholderTextColor={theme.textSecondary}
+                style={[
+                  styles.threadLifecycleInput,
+                  reviewTargetType === "custom" && styles.threadLifecycleMultilineInput,
+                  {
+                    backgroundColor: theme.background,
+                    borderColor: theme.backgroundSelected,
+                    color: theme.text,
+                  },
+                ]}
+                value={reviewValue}
+              />
+            </View>
+          ) : null}
+
+          <View style={styles.threadLifecycleSection}>
+            <Text style={[styles.threadLifecycleLabel, { color: theme.text }]}>Delivery</Text>
+            <SheetActionRow
+              accessibilityLabel="Run review in a detached thread"
+              disabled={busy}
+              icon="copy"
+              onPress={() => setReviewDelivery("detached")}
+              selected={reviewDelivery === "detached"}
+              subtitle="Create a separate review thread."
+              title="Detached"
+              trailing={<SheetSelectedDot selected={reviewDelivery === "detached"} />}
+            />
+            <SheetActionRow
+              accessibilityLabel="Run review inline"
+              disabled={busy}
+              icon="fileDiff"
+              onPress={() => setReviewDelivery("inline")}
+              selected={reviewDelivery === "inline"}
+              subtitle="Run the review in this thread."
+              title="Inline"
+              trailing={<SheetSelectedDot selected={reviewDelivery === "inline"} />}
+            />
+          </View>
+
+          {lifecycleError ? (
+            <Text accessibilityRole="alert" style={styles.threadLifecycleError}>
+              {lifecycleError}
+            </Text>
+          ) : null}
+          <SheetActionRow
+            accessibilityLabel="Start review now"
+            disabled={busy || (reviewNeedsValue && !reviewValue.trim())}
+            icon="fileDiff"
+            onPress={submitReview}
+            selected
+            subtitle={`${reviewTargetSummary(reviewTargetType)} · ${reviewDelivery}`}
+            title="Start review"
+          />
+        </View>
+      )}
     </AppBottomSheet>
   );
+}
+
+function reviewTargetValueLabel(targetType: ReviewTargetType) {
+  switch (targetType) {
+    case "baseBranch":
+      return "Base branch";
+    case "commit":
+      return "Commit SHA";
+    case "custom":
+      return "Review instructions";
+    case "uncommittedChanges":
+      return "Review target";
+  }
+}
+
+function reviewTargetValuePlaceholder(targetType: ReviewTargetType) {
+  switch (targetType) {
+    case "baseBranch":
+      return "main";
+    case "commit":
+      return "abc123";
+    case "custom":
+      return "Focus on security and regressions";
+    case "uncommittedChanges":
+      return "";
+  }
+}
+
+function reviewTargetSummary(targetType: ReviewTargetType) {
+  return reviewTargetOptions.find((option) => option.type === targetType)?.title ?? "Review";
+}
+
+function lifecycleRequestError(caught: unknown) {
+  return caught instanceof Error ? caught.message : "Invalid lifecycle options.";
 }
 
 function DrawerListHeader({
@@ -1913,6 +2313,48 @@ const styles = StyleSheet.create({
     minHeight: 44,
     paddingHorizontal: 12,
     paddingVertical: 10,
+  },
+  threadLifecycleContent: {
+    gap: 12,
+    paddingBottom: 4,
+    paddingHorizontal: 8,
+  },
+  threadLifecycleSection: {
+    gap: 4,
+  },
+  threadLifecycleLabel: {
+    fontFamily: Fonts.sansBold,
+    fontSize: 11,
+    lineHeight: 15,
+    paddingHorizontal: 4,
+  },
+  threadLifecycleInput: {
+    borderCurve: "continuous",
+    borderRadius: 10,
+    borderWidth: StyleSheet.hairlineWidth,
+    fontFamily: Fonts.mono,
+    fontSize: 13,
+    minHeight: 44,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+  },
+  threadLifecycleMultilineInput: {
+    minHeight: 92,
+    textAlignVertical: "top",
+  },
+  threadLifecycleSuggestions: {
+    gap: 2,
+  },
+  threadLifecycleHint: {
+    fontSize: 11,
+    lineHeight: 15,
+    paddingHorizontal: 4,
+  },
+  threadLifecycleError: {
+    color: "#FF9A9A",
+    fontSize: 11,
+    lineHeight: 16,
+    paddingHorizontal: 4,
   },
   thread: {
     alignItems: "center",
