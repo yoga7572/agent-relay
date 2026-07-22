@@ -300,6 +300,7 @@ describe("Agent Relay server routes", () => {
   });
 
   it("exposes Codex plugin catalog, details, mutations, and apps", async () => {
+    const workspacePath = await mkdtemp(join(tmpdir(), "codex-relay-plugins-"));
     const plugin = {
       id: "browser@openai-bundled",
       name: "browser",
@@ -331,7 +332,7 @@ describe("Agent Relay server routes", () => {
     const app = createApp({
       appServer: appServer as never,
       codex: createMockCodex(),
-      workspacePath: "/tmp/codex-relay",
+      workspacePath,
     });
 
     const listResponse = await app.request("/v1/codex/plugins?installed=true");
@@ -364,7 +365,7 @@ describe("Agent Relay server routes", () => {
       data: [{ id: "calendar", name: "Calendar" }],
       nextCursor: null,
     });
-    expect(appServer.listPlugins).toHaveBeenCalledWith(["/tmp/codex-relay"], true);
+    expect(appServer.listPlugins).toHaveBeenCalledWith([workspacePath], true);
     expect(appServer.installPlugin).toHaveBeenCalledWith({
       pluginName: "browser",
       marketplacePath: "/tmp/marketplace.json",

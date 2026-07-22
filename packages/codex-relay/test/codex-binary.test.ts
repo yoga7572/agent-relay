@@ -66,9 +66,14 @@ describe("Codex app-server spawn resolution", () => {
   });
 
   it("listens on the shared Unix socket in shared mode", () => {
-    expect(resolveCodexSharedAppServerSpawn({ env: {}, platform: "linux" })).toEqual({
+    expect(
+      resolveCodexSharedAppServerSpawn({
+        env: { CODEX_HOME: "/tmp/codex-home" },
+        platform: "linux",
+      }),
+    ).toEqual({
       command: "codex",
-      args: ["app-server", "--listen", "unix://"],
+      args: ["app-server", "--listen", "unix:///tmp/codex-home/agent-relay/app-server.sock"],
       shell: false,
       windowsHide: false,
     });
@@ -115,6 +120,39 @@ describe("Codex app-server spawn resolution", () => {
     expect(() => resolveCodexManagedAppServerStart({ env: {}, platform: "win32" })).toThrow(
       "only supported on macOS and Linux",
     );
+  });
+
+  it("keeps managed and relay-owned Unix sockets isolated", () => {
+    const codexHome = "/tmp/codex-home";
+
+    expect(
+      resolveCodexSharedAppServerSpawn({
+        env: { CODEX_HOME: codexHome, CODEX_RELAY_APP_SERVER_MODE: "daemon" },
+        platform: "darwin",
+      }).args,
+    ).toContain(`unix://${codexHome}/app-server-control/app-server-control.sock`);
+    expect(() =>
+      resolveCodexSharedAppServerSpawn({
+        env: {
+          CODEX_HOME: codexHome,
+          CODEX_RELAY_APP_SERVER_MODE: "socket",
+          CODEX_RELAY_APP_SERVER_SOCKET_PATH: `${codexHome}/app-server-control/app-server-control.sock`,
+        },
+        platform: "darwin",
+      }),
+    ).toThrow("cannot use or remove the official managed daemon socket");
+  });
+
+  it("rejects custom sockets in managed daemon mode", () => {
+    expect(() =>
+      resolveCodexManagedAppServerStart({
+        env: {
+          CODEX_RELAY_APP_SERVER_MODE: "daemon",
+          CODEX_RELAY_APP_SERVER_SOCKET_PATH: "/tmp/custom.sock",
+        },
+        platform: "darwin",
+      }),
+    ).toThrow("rejects custom sockets");
   });
 
   it("listens on a loopback WebSocket in shared mode on native Windows", () => {

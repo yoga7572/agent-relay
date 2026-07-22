@@ -32,13 +32,13 @@ After approval, the phone can list Codex threads, start new work, stream message
 
 By default, Codex Relay starts a private app-server process. A terminal TUI that was started separately can resume the same saved thread, but it does not receive the relay process's live events.
 
-On macOS, this fork can use Codex's managed app-server daemon so Agent Relay, Codex Desktop, and new terminal TUIs share the same Unix socket:
+Agent Relay never overrides the binary used by Codex Desktop. The legacy `--codex-desktop` flag only clears old Desktop overrides and starts safe private mode:
 
 ```sh
 pnpm --filter codex-relay dev -- --codex-desktop
 ```
 
-Fully quit and reopen Codex Desktop once after enabling this mode. The relay starts or attaches to the managed daemon and prepares future Desktop launches to use it. Attach terminal TUIs with `codex resume --remote unix://`.
+Desktop sharing remains disabled until an explicit compatibility canary enables the managed daemon. The relay never quits or restarts Codex Desktop automatically.
 
 To share only a relay-owned app-server between mobile and a terminal, use the older socket mode:
 

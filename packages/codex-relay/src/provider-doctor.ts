@@ -221,7 +221,7 @@ async function doctorCodex(
     ),
     remote: remoteActionRequired(
       "Official Codex Remote Control requires managed daemon mode.",
-      "Start Agent Relay with `--codex-desktop`, then enable Remote Control.",
+      "Start the managed daemon explicitly after desktop-sync compatibility checks pass.",
     ),
   };
 }

@@ -11,7 +11,7 @@ import { fileURLToPath } from "node:url";
 
 import { apiPaths, type ProviderDoctorResponse } from "./api-schema.js";
 import { readRunningRelayPid } from "./background-process.js";
-import { installCodexDesktopIntegration } from "./codex-desktop.js";
+import { clearLegacyCodexDesktopOverride } from "./codex-desktop.js";
 import { loadCodexProviderEnvironment } from "./codex-provider-env.js";
 import { createTursoPairingSessionStore } from "./pairing-store.js";
 import { getConnectUrlGuidance } from "./pairing-url-candidates.js";
@@ -49,7 +49,7 @@ const program = new Command()
   )
   .option(
     "--codex-desktop",
-    "use one Codex app-server shared by Agent Relay, Codex Desktop, and CLI",
+    "clear legacy Desktop overrides and start Agent Relay in safe private mode",
   )
   .option(
     "--dangerously-auto-approve",
@@ -62,7 +62,7 @@ const program = new Command()
 Examples:
   ${npxCommand}              Start the relay and print a pairing QR
   ${npxCommand} --shared-app-server Share live sessions with a connected terminal
-  ${npxCommand} --codex-desktop Share one live app-server with Codex Desktop and CLI
+  ${npxCommand} --codex-desktop Clear legacy Desktop overrides and start safely
   ${npxCommand} --bg         Start the relay in the background
   ${npxCommand} qr           Print the current pairing QR
   ${npxCommand} doctor       Check provider CLI readiness
@@ -70,6 +70,7 @@ Examples:
   ${npxCommand} approve CODE Approve a pending mobile pairing request`,
   )
   .action(async (options) => {
+    clearLegacyCodexDesktopOverride();
     if (options.debug) {
       process.env.CODEX_RELAY_DEBUG = "1";
     }
@@ -77,12 +78,7 @@ Examples:
       process.env.CODEX_RELAY_DANGEROUSLY_AUTO_APPROVE = "1";
     }
     if (options.codexDesktop) {
-      const integration = installCodexDesktopIntegration();
-      if (integration) {
-        process.env.CODEX_BIN = integration.codexPath;
-        process.env.CODEX_RELAY_APP_SERVER_SOCKET_PATH = integration.socketPath;
-      }
-      process.env.CODEX_RELAY_APP_SERVER_MODE = "socket";
+      process.env.CODEX_RELAY_APP_SERVER_MODE = "stdio";
     } else if (options.sharedAppServer) {
       process.env.CODEX_RELAY_APP_SERVER_MODE = "socket";
     }

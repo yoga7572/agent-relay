@@ -60,13 +60,13 @@ Your phone can now talk to your local Codex session.
 
 ### 3. Optional: share live sessions with Codex Desktop and your terminal
 
-The default relay uses its own Codex app-server process. On macOS, this fork can instead attach Agent Relay to Codex's managed daemon and prepare Codex Desktop to use the same Unix socket:
+The default relay uses its own Codex app-server process and never overrides the binary used by Codex Desktop. The legacy `--codex-desktop` flag now only clears old Desktop overrides and starts this safe private mode:
 
 ```sh
 pnpm --filter codex-relay dev -- --codex-desktop
 ```
 
-Fully quit and reopen Codex Desktop once after enabling this mode. New terminal TUIs can then attach with `codex resume --remote unix://`; an already-running Desktop or TUI process keeps its original connection until restarted.
+Desktop sharing remains disabled until an explicit compatibility canary enables the managed daemon. Agent Relay never quits or restarts Codex Desktop automatically.
 
 Agent Relay uses the same custom provider as Codex App/CLI. It reads the active `model_provider` and its `env_key` from `~/.codex/config.toml`, then loads only that key from the mode-0600 `~/.codex/.env` before starting or attaching app-server. Provider secret values are never copied into logs or diagnostics.
 
@@ -190,15 +190,15 @@ release pull request and publishes it after that pull request is merged. See
 
 ## Common Commands
 
-| Command                                            | What it does                                         |
-| -------------------------------------------------- | ---------------------------------------------------- |
-| `npx codex-relay@latest`                           | Start the relay and print a pairing QR.              |
-| `npx codex-relay@latest --bg`                      | Keep the relay running in the background.            |
-| `npx codex-relay@latest --shared-app-server`       | Share live sessions with an attached terminal TUI.   |
-| `pnpm --filter codex-relay dev -- --codex-desktop` | Share the managed daemon with Codex Desktop and CLI. |
-| `npx codex-relay@latest qr`                        | Print the current pairing QR for an existing relay.  |
-| `npx codex-relay@latest approve XXXX-XXXX`         | Approve a pending mobile pairing request.            |
-| `npx codex-relay@latest clear`                     | Sign out every paired mobile app.                    |
+| Command                                      | What it does                                        |
+| -------------------------------------------- | --------------------------------------------------- |
+| `npx codex-relay@latest`                     | Start the relay and print a pairing QR.             |
+| `npx codex-relay@latest --bg`                | Keep the relay running in the background.           |
+| `npx codex-relay@latest --shared-app-server` | Share live sessions with an attached terminal TUI.  |
+| `pnpm --filter codex-relay dev`              | Start Agent Relay without modifying Codex Desktop.  |
+| `npx codex-relay@latest qr`                  | Print the current pairing QR for an existing relay. |
+| `npx codex-relay@latest approve XXXX-XXXX`   | Approve a pending mobile pairing request.           |
+| `npx codex-relay@latest clear`               | Sign out every paired mobile app.                   |
 
 ## Configuration
 

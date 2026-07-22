@@ -1,5 +1,5 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { access, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -33,7 +33,7 @@ describe("CodexAppServerClient shared socket mode", () => {
 
   it("reconnects after its shared socket resets without starting another app-server", async () => {
     const codexHome = await mkdtemp(join(tmpdir(), "codex-relay-app-server-"));
-    const socketPath = join(codexHome, "app-server-control", "app-server-control.sock");
+    const socketPath = join(codexHome, "agent-relay", "app-server.sock");
     const server = await startSharedSocketServer(socketPath);
     vi.stubEnv("CODEX_HOME", codexHome);
     vi.stubEnv("CODEX_RELAY_APP_SERVER_MODE", "socket");
@@ -83,17 +83,22 @@ describe("CodexAppServerClient shared socket mode", () => {
 
   it("removes a stale socket file before spawning its own shared app-server", async () => {
     const codexHome = await mkdtemp(join(tmpdir(), "codex-relay-app-server-"));
-    const socketPath = join(codexHome, "app-server-control", "app-server-control.sock");
-    await mkdir(dirname(socketPath), { recursive: true });
+    const socketPath = join(codexHome, "agent-relay", "app-server.sock");
+    const socketDirectory = dirname(socketPath);
+    const officialSocketPath = join(codexHome, "app-server-control", "app-server-control.sock");
+    await mkdir(socketDirectory, { recursive: true });
+    await mkdir(dirname(officialSocketPath), { recursive: true });
     // Leave a socket file behind with nobody listening, like a crashed server.
     await writeFile(socketPath, "");
+    await writeFile(officialSocketPath, "official socket sentinel");
     vi.stubEnv("CODEX_HOME", codexHome);
     vi.stubEnv("CODEX_RELAY_APP_SERVER_MODE", "socket");
 
     let server: SharedSocketServer | undefined;
-    const startSharedServer = vi.fn(async () => {
+    const startSharedServer = vi.fn<() => Promise<ChildProcessWithoutNullStreams>>(async () => {
+      await expect(access(socketDirectory)).resolves.toBeUndefined();
       // The stale file must be gone before the real spawn would bind it.
-      await expect(access(socketPath)).rejects.toThrow();
+      await expect(access(socketPath)).rejects.toThrow("ENOENT");
       server = await startSharedSocketServer(socketPath);
       return spawn("sleep", ["30"]) as ChildProcessWithoutNullStreams;
     });
@@ -102,6 +107,7 @@ describe("CodexAppServerClient shared socket mode", () => {
     try {
       await client.initialize();
       expect(startSharedServer).toHaveBeenCalledTimes(1);
+      await expect(access(officialSocketPath)).resolves.toBeUndefined();
       expect(relayDebugLog).toHaveBeenCalledWith("app_server.shared_socket.stale_removed", {
         socketPath,
       });
@@ -116,36 +122,53 @@ describe("CodexAppServerClient shared socket mode", () => {
     }
   });
 
-  it("starts and attaches to the managed Codex Desktop daemon", async () => {
+  it("creates a private Unix socket directory with owner-only permissions", async () => {
     const codexHome = await mkdtemp(join(tmpdir(), "codex-relay-app-server-"));
-    const socketPath = join(codexHome, "app-server-control", "app-server-control.sock");
+    const socketPath = join(codexHome, "agent-relay", "app-server.sock");
+    const socketDirectory = dirname(socketPath);
     vi.stubEnv("CODEX_HOME", codexHome);
-    vi.stubEnv("CODEX_RELAY_APP_SERVER_MODE", "daemon");
+    vi.stubEnv("CODEX_RELAY_APP_SERVER_MODE", "socket");
 
     let server: SharedSocketServer | undefined;
-    const startManagedServer = vi.fn<() => Promise<void>>(async () => {
+    const startSharedServer = vi.fn<() => Promise<ChildProcessWithoutNullStreams>>(async () => {
+      const directoryStat = await stat(socketDirectory);
+      expect(directoryStat.mode & 0o777).toBe(0o700);
       server = await startSharedSocketServer(socketPath);
+      return spawn("sleep", ["30"]) as ChildProcessWithoutNullStreams;
     });
-    const startSharedServer = vi.fn<() => Promise<never>>(async () => {
-      throw new Error("Managed mode must not spawn a relay-owned app-server.");
-    });
-    const client = new CodexAppServerClient({ startManagedServer, startSharedServer });
+    const client = new CodexAppServerClient({ startSharedServer });
 
     try {
       await client.initialize();
-      expect(startManagedServer).toHaveBeenCalledTimes(1);
-      expect(startSharedServer).not.toHaveBeenCalled();
-      expect(relayDebugLog).toHaveBeenCalledWith("app_server.managed_daemon.started", {
-        ownership: "managed",
-        socketPath,
-      });
-      expect(relayDebugLog).toHaveBeenCalledWith("app_server.shared_socket.connected", {
-        ownership: "managed",
-        socketPath,
-      });
+      expect(startSharedServer).toHaveBeenCalledOnce();
     } finally {
       client.close();
       await server?.close();
+      await rm(codexHome, { force: true, recursive: true });
+    }
+  });
+
+  it("does not start a missing managed Codex Desktop daemon", async () => {
+    const codexHome = await mkdtemp(join(tmpdir(), "codex-relay-app-server-"));
+    const socketPath = join(codexHome, "app-server-control", "app-server-control.sock");
+    await mkdir(dirname(socketPath), { recursive: true });
+    await writeFile(socketPath, "stale official socket marker");
+    vi.stubEnv("CODEX_HOME", codexHome);
+    vi.stubEnv("CODEX_RELAY_APP_SERVER_MODE", "daemon");
+
+    const startSharedServer = vi.fn<() => Promise<never>>(async () => {
+      throw new Error("Managed mode must not spawn a relay-owned app-server.");
+    });
+    const client = new CodexAppServerClient({ startSharedServer });
+
+    try {
+      await expect(client.initialize()).rejects.toThrow(
+        "will not start or restart a Desktop-owned daemon automatically",
+      );
+      expect(startSharedServer).not.toHaveBeenCalled();
+      await expect(access(socketPath)).resolves.toBeUndefined();
+    } finally {
+      client.close();
       await rm(codexHome, { force: true, recursive: true });
     }
   });
@@ -156,16 +179,23 @@ describe("CodexAppServerClient shared socket mode", () => {
     const server = await startSharedSocketServer(socketPath);
     vi.stubEnv("CODEX_HOME", codexHome);
     vi.stubEnv("CODEX_RELAY_APP_SERVER_MODE", "daemon");
-    const startManagedServer = vi.fn<() => Promise<void>>();
-    const client = new CodexAppServerClient({ startManagedServer });
+    const client = new CodexAppServerClient();
 
     try {
       await client.initialize();
-      expect(startManagedServer).not.toHaveBeenCalled();
       expect(relayDebugLog).toHaveBeenCalledWith("app_server.shared_socket.attached", {
         ownership: "managed",
         socketPath,
       });
+      client.close();
+
+      const secondClient = new CodexAppServerClient();
+      try {
+        await secondClient.initialize();
+        await expect(secondClient.listModels()).resolves.toEqual([]);
+      } finally {
+        secondClient.close();
+      }
     } finally {
       client.close();
       await server.close();

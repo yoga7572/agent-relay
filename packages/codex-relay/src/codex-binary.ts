@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { isIP } from "node:net";
-import { platform as currentPlatform } from "node:os";
-import { extname, isAbsolute } from "node:path";
+import { homedir, platform as currentPlatform } from "node:os";
+import { extname, isAbsolute, join, resolve } from "node:path";
 
 const stdioAppServerArgs = ["app-server", "--listen", "stdio://"] as const;
 const managedAppServerArgs = ["app-server", "daemon", "start"] as const;
@@ -69,7 +69,7 @@ export function resolveCodexSharedAppServerSpawn(
   const env = input.env ?? process.env;
   const isWindows = platform === "win32";
   const remoteAddress = resolveCodexSharedAppServerRemoteAddress(platform, env);
-  const socketPath = resolveCodexSharedAppServerSocketPath(env);
+  const socketPath = resolveCodexSharedAppServerSocketPath(env, platform);
   const listenAddress =
     remoteAddress === "unix://" && socketPath ? `unix://${socketPath}` : remoteAddress;
 
@@ -92,6 +92,11 @@ export function resolveCodexManagedAppServerStart(
   if (env[sharedAppServerRemoteEnv]?.trim() || env[sharedAppServerTokenEnv]) {
     throw new Error(
       "Custom app-server remote settings require socket mode; managed daemon mode uses unix://.",
+    );
+  }
+  if (env[sharedAppServerSocketPathEnv]?.trim()) {
+    throw new Error(
+      "Managed daemon mode uses the official socket path and rejects custom sockets.",
     );
   }
   return {
@@ -143,15 +148,36 @@ export function resolveCodexSharedAppServerAuthToken(env: NodeJS.ProcessEnv = pr
   return token;
 }
 
-export function resolveCodexSharedAppServerSocketPath(env: NodeJS.ProcessEnv = process.env) {
+export function resolveCodexSharedAppServerSocketPath(
+  env: NodeJS.ProcessEnv = process.env,
+  platform: CodexSpawnPlatform = currentPlatform(),
+) {
   const socketPath = env[sharedAppServerSocketPathEnv]?.trim();
-  if (!socketPath) {
+  const mode = resolveCodexAppServerMode(env);
+  const codexHome = env.CODEX_HOME?.trim() || join(homedir(), ".codex");
+  const officialSocketPath = join(codexHome, "app-server-control", "app-server-control.sock");
+  if (socketPath) {
+    if (!isAbsolute(socketPath)) {
+      throw new Error(`${sharedAppServerSocketPathEnv} must be an absolute path.`);
+    }
+    if (mode === "daemon") {
+      throw new Error(
+        "Managed daemon mode uses the official socket path and rejects custom sockets.",
+      );
+    }
+    if (resolve(socketPath) === resolve(officialSocketPath)) {
+      throw new Error("Socket mode cannot use or remove the official managed daemon socket.");
+    }
+    return socketPath;
+  }
+  if (
+    platform === "win32" ||
+    resolveCodexSharedAppServerRemoteAddress(platform, env) !== "unix://"
+  ) {
     return undefined;
   }
-  if (!isAbsolute(socketPath)) {
-    throw new Error(`${sharedAppServerSocketPathEnv} must be an absolute path.`);
-  }
-  return socketPath;
+
+  return mode === "daemon" ? officialSocketPath : join(codexHome, "agent-relay", "app-server.sock");
 }
 
 function resolveCodexBinary(env: NodeJS.ProcessEnv) {
