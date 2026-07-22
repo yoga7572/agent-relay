@@ -1,5 +1,7 @@
 import {
   createWorkspaceWorktreeRequest,
+  pruneWorkspaceWorktreesRequest,
+  removeWorkspaceWorktreeRequest,
   workspaceWorktreesRequestPath,
 } from "../src/lib/workspace-worktree-request.ts";
 
@@ -48,5 +50,26 @@ describe("workspace worktree requests", () => {
     expect(() => createWorkspaceWorktreeRequest(draft)).toThrow(
       "Branch and worktree path are required.",
     );
+  });
+
+  it("builds an explicitly confirmed remove request", () => {
+    expect(
+      removeWorkspaceWorktreeRequest({
+        path: " /tmp/linked-worktree ",
+        workspacePath: " /repo ",
+      }),
+    ).toEqual({
+      confirmed: true,
+      path: "/tmp/linked-worktree",
+      workspacePath: "/repo",
+    });
+    expect(() => removeWorkspaceWorktreeRequest({ path: " " })).toThrow(
+      "Worktree path is required.",
+    );
+  });
+
+  it("normalizes the optional workspace for prune", () => {
+    expect(pruneWorkspaceWorktreesRequest(" /repo ")).toEqual({ workspacePath: "/repo" });
+    expect(pruneWorkspaceWorktreesRequest(" ")).toEqual({});
   });
 });

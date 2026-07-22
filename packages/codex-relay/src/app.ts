@@ -34,6 +34,7 @@ import {
   KnownReasoningEffortSchema,
   ReasoningEffortSchema,
   RenameThreadRequestSchema,
+  RemoveWorkspaceWorktreeRequestSchema,
   ReviewThreadRequestSchema,
   ReviewThreadResponseSchema,
   ResolveApprovalRequestSchema,
@@ -42,6 +43,7 @@ import {
   RuntimePreferencesResponseSchema,
   RegisterPushNotificationRequestSchema,
   ProviderDoctorResponseSchema,
+  PruneWorkspaceWorktreesRequestSchema,
   StatusResponseSchema,
   StreamThreadRunEventSchema,
   StreamThreadRunRequestSchema,
@@ -65,6 +67,7 @@ import {
   WorkspaceFileContentResponseSchema,
   WorkspaceChangesResponseSchema,
   WorkspaceGitActionResponseSchema,
+  WorkspaceWorktreeMutationResponseSchema,
   WorkspaceTerminalInputRequestSchema,
   WorkspaceTerminalOutputResponseSchema,
   WorkspaceTerminalResizeRequestSchema,
@@ -216,12 +219,15 @@ import {
   normalizeFileChanges,
   normalizeWorkspaceDirectoryPath,
   parentWorkspaceDirectory,
+  pruneGitWorktrees,
   readWorkspaceChanges,
   readWorkspaceFileContent,
+  removeGitWorktree,
   stringArray,
   subscribeWorkspaceTerminalOutput,
   updateWorkspaceFileContent,
   workspaceTerminalOutputResponse,
+  GitWorktreeRemovalBlockedError,
   type WorkspaceTerminalSession,
 } from "./workspace-ops.js";
 import {
@@ -2140,6 +2146,117 @@ export function createApp(options: AppOptions = {}) {
         options.pairing,
         secureSessionsByTokenHash,
         apiError("worktree_create_failed", errorMessage(error)),
+        502,
+      );
+    }
+  });
+
+  app.post(apiPaths.workspaceWorktreeRemove, async (c) => {
+    const parsed = await parseRequestJson(
+      c,
+      options.pairing,
+      secureSessionsByTokenHash,
+      RemoveWorkspaceWorktreeRequestSchema,
+    );
+    if (!parsed.success) {
+      return secureJson(
+        c,
+        options.pairing,
+        secureSessionsByTokenHash,
+        validationError(parsed.error),
+        400,
+      );
+    }
+    try {
+      const selectedWorkspacePath = await validateThreadWorkspacePath(
+        workspacePath,
+        parsed.data.workspacePath,
+      );
+      if (!selectedWorkspacePath.success) {
+        return secureJson(
+          c,
+          options.pairing,
+          secureSessionsByTokenHash,
+          apiError("invalid_workspace_path", selectedWorkspacePath.error),
+          400,
+        );
+      }
+      const result = await removeGitWorktree({
+        path: parsed.data.path,
+        workspacePath: selectedWorkspacePath.path,
+      });
+      return secureJson(
+        c,
+        options.pairing,
+        secureSessionsByTokenHash,
+        WorkspaceWorktreeMutationResponseSchema.parse({
+          message: `Removed worktree at ${result.removedPath}.`,
+          removedPath: result.removedPath,
+          workspacePath: selectedWorkspacePath.path,
+          worktrees: result.worktrees,
+        }),
+      );
+    } catch (error) {
+      const blocked = error instanceof GitWorktreeRemovalBlockedError;
+      const status = blocked ? (error.reason === "not_found" ? 404 : 409) : 502;
+      const code = blocked ? `worktree_remove_${error.reason}` : "worktree_remove_failed";
+      return secureJson(
+        c,
+        options.pairing,
+        secureSessionsByTokenHash,
+        apiError(code, errorMessage(error)),
+        status,
+      );
+    }
+  });
+
+  app.post(apiPaths.workspaceWorktreesPrune, async (c) => {
+    const parsed = await parseRequestJson(
+      c,
+      options.pairing,
+      secureSessionsByTokenHash,
+      PruneWorkspaceWorktreesRequestSchema,
+    );
+    if (!parsed.success) {
+      return secureJson(
+        c,
+        options.pairing,
+        secureSessionsByTokenHash,
+        validationError(parsed.error),
+        400,
+      );
+    }
+    try {
+      const selectedWorkspacePath = await validateThreadWorkspacePath(
+        workspacePath,
+        parsed.data.workspacePath,
+      );
+      if (!selectedWorkspacePath.success) {
+        return secureJson(
+          c,
+          options.pairing,
+          secureSessionsByTokenHash,
+          apiError("invalid_workspace_path", selectedWorkspacePath.error),
+          400,
+        );
+      }
+      const worktrees = await pruneGitWorktrees(selectedWorkspacePath.path);
+      return secureJson(
+        c,
+        options.pairing,
+        secureSessionsByTokenHash,
+        WorkspaceWorktreeMutationResponseSchema.parse({
+          message: "Pruned stale Git worktree metadata.",
+          workspacePath: selectedWorkspacePath.path,
+          worktrees,
+        }),
+      );
+    } catch (error) {
+      return secureJson(
+        c,
+        options.pairing,
+        secureSessionsByTokenHash,
+        apiError("worktree_prune_failed", errorMessage(error)),
         502,
       );
     }

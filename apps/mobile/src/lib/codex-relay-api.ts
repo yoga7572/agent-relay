@@ -25,10 +25,12 @@ import {
   ListWorkspaceWorktreesResponseSchema,
   PairResponseSchema,
   ProviderDoctorResponseSchema,
+  PruneWorkspaceWorktreesRequestSchema,
   PushNotificationSettingsResponseSchema,
   QueuedThreadInputActionResponseSchema,
   RateLimitsResponseSchema,
   RenameThreadRequestSchema,
+  RemoveWorkspaceWorktreeRequestSchema,
   ReviewThreadRequestSchema,
   ReviewThreadResponseSchema,
   ResolveApprovalResponseSchema,
@@ -49,6 +51,7 @@ import {
   WorkspaceFileContentResponseSchema,
   WorkspaceChangesResponseSchema,
   WorkspaceGitActionResponseSchema,
+  WorkspaceWorktreeMutationResponseSchema,
   WorkspaceTailscaleServeRequestSchema,
   WorkspaceTailscaleServeResponseSchema,
   WorkspaceTerminalOutputResponseSchema,
@@ -77,10 +80,12 @@ import {
   type ListWorkspaceDirectoriesResponse,
   type ListWorkspaceWorktreesResponse,
   type ProviderDoctorResponse,
+  type PruneWorkspaceWorktreesRequest,
   type PushNotificationSettingsResponse,
   type QueuedThreadInputActionResponse,
   type RateLimitsResponse,
   type RenameThreadRequest,
+  type RemoveWorkspaceWorktreeRequest,
   type ReviewThreadRequest,
   type ReviewThreadResponse,
   type ResolveApprovalRequest,
@@ -106,6 +111,7 @@ import {
   type WorkspaceFileContentResponse,
   type WorkspaceChangesResponse,
   type WorkspaceGitActionResponse,
+  type WorkspaceWorktreeMutationResponse,
   type WorkspaceSelectionRequest,
   type WorkspaceTailscaleServeRequest,
   type WorkspaceTailscaleServeResponse,
@@ -923,6 +929,32 @@ export async function createWorkspaceWorktree(
       body: encryptRequestPayload(CreateWorkspaceWorktreeRequestSchema.parse(body)),
     },
     CreateWorkspaceWorktreeResponseSchema.parse,
+  );
+}
+
+export async function removeWorkspaceWorktree(
+  body: RemoveWorkspaceWorktreeRequest,
+): Promise<WorkspaceWorktreeMutationResponse> {
+  return request(
+    apiPaths.workspaceWorktreeRemove,
+    {
+      method: "POST",
+      body: encryptRequestPayload(RemoveWorkspaceWorktreeRequestSchema.parse(body)),
+    },
+    WorkspaceWorktreeMutationResponseSchema.parse,
+  );
+}
+
+export async function pruneWorkspaceWorktrees(
+  body: PruneWorkspaceWorktreesRequest = {},
+): Promise<WorkspaceWorktreeMutationResponse> {
+  return request(
+    apiPaths.workspaceWorktreesPrune,
+    {
+      method: "POST",
+      body: encryptRequestPayload(PruneWorkspaceWorktreesRequestSchema.parse(body)),
+    },
+    WorkspaceWorktreeMutationResponseSchema.parse,
   );
 }
 

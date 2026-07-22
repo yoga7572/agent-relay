@@ -629,6 +629,20 @@ export const CreateWorkspaceWorktreeResponseSchema = z.object({
   worktree: WorkspaceWorktreeSchema,
 });
 
+export const RemoveWorkspaceWorktreeRequestSchema = WorkspaceSelectionRequestSchema.extend({
+  confirmed: z.literal(true),
+  path: z.string().trim().min(1),
+});
+
+export const PruneWorkspaceWorktreesRequestSchema = WorkspaceSelectionRequestSchema;
+
+export const WorkspaceWorktreeMutationResponseSchema = z.object({
+  message: z.string().min(1),
+  removedPath: z.string().min(1).optional(),
+  workspacePath: z.string().min(1),
+  worktrees: z.array(WorkspaceWorktreeSchema),
+});
+
 export const WORKSPACE_PREVIEW_TAB_VALUES = ["git", "files", "markdown", "web", "ssh"] as const;
 
 export const WorkspacePreviewTabSchema = z.enum(WORKSPACE_PREVIEW_TAB_VALUES);
@@ -1162,6 +1176,11 @@ export type WorkspaceWorktree = z.infer<typeof WorkspaceWorktreeSchema>;
 export type ListWorkspaceWorktreesResponse = z.infer<typeof ListWorkspaceWorktreesResponseSchema>;
 export type CreateWorkspaceWorktreeRequest = z.infer<typeof CreateWorkspaceWorktreeRequestSchema>;
 export type CreateWorkspaceWorktreeResponse = z.infer<typeof CreateWorkspaceWorktreeResponseSchema>;
+export type RemoveWorkspaceWorktreeRequest = z.infer<typeof RemoveWorkspaceWorktreeRequestSchema>;
+export type PruneWorkspaceWorktreesRequest = z.infer<typeof PruneWorkspaceWorktreesRequestSchema>;
+export type WorkspaceWorktreeMutationResponse = z.infer<
+  typeof WorkspaceWorktreeMutationResponseSchema
+>;
 export type WorkspacePreviewTab = z.infer<typeof WorkspacePreviewTabSchema>;
 export type WorkspaceMarkdownPreviewTarget = z.infer<typeof WorkspaceMarkdownPreviewTargetSchema>;
 export type WorkspacePreviewNavigationRequest = z.infer<
@@ -1449,6 +1468,8 @@ export const apiPaths = {
   workspaceCheckout: "/v1/workspace/checkout",
   workspaceCommitPush: "/v1/workspace/commit-push",
   workspaceWorktrees: "/v1/workspace/worktrees",
+  workspaceWorktreeRemove: "/v1/workspace/worktrees/remove",
+  workspaceWorktreesPrune: "/v1/workspace/worktrees/prune",
   workspaceTerminalSessions: "/v1/workspace/terminal/sessions",
   workspaceTerminalSession: (sessionId: string) =>
     `/v1/workspace/terminal/sessions/${encodeURIComponent(sessionId)}`,

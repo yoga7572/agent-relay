@@ -296,3 +296,23 @@ describe("provider doctor schemas", () => {
     });
   });
 });
+
+describe("worktree lifecycle schemas", () => {
+  it("requires explicit confirmation for removal and exposes remove/prune paths", () => {
+    expect(
+      apiSchema.RemoveWorkspaceWorktreeRequestSchema.parse({
+        confirmed: true,
+        path: "/tmp/linked-worktree",
+        workspacePath: "/tmp/repository",
+      }),
+    ).toMatchObject({ confirmed: true, path: "/tmp/linked-worktree" });
+    expect(
+      apiSchema.RemoveWorkspaceWorktreeRequestSchema.safeParse({
+        confirmed: false,
+        path: "/tmp/linked-worktree",
+      }).success,
+    ).toBe(false);
+    expect(apiPaths.workspaceWorktreeRemove).toBe("/v1/workspace/worktrees/remove");
+    expect(apiPaths.workspaceWorktreesPrune).toBe("/v1/workspace/worktrees/prune");
+  });
+});

@@ -1,4 +1,8 @@
-import type { CreateWorkspaceWorktreeRequest } from "codex-relay/api-schema";
+import type {
+  CreateWorkspaceWorktreeRequest,
+  PruneWorkspaceWorktreesRequest,
+  RemoveWorkspaceWorktreeRequest,
+} from "codex-relay/api-schema";
 
 export type WorkspaceWorktreeCreateMode = "existing" | "new";
 
@@ -40,4 +44,27 @@ export function createWorkspaceWorktreeRequest(
     ...(startPoint ? { startPoint } : {}),
     ...(workspacePath ? { workspacePath } : {}),
   };
+}
+
+export function removeWorkspaceWorktreeRequest(input: {
+  path: string;
+  workspacePath?: string;
+}): RemoveWorkspaceWorktreeRequest {
+  const path = input.path.trim();
+  const workspacePath = input.workspacePath?.trim();
+  if (!path) {
+    throw new Error("Worktree path is required.");
+  }
+  return {
+    confirmed: true,
+    path,
+    ...(workspacePath ? { workspacePath } : {}),
+  };
+}
+
+export function pruneWorkspaceWorktreesRequest(
+  workspacePath?: string,
+): PruneWorkspaceWorktreesRequest {
+  const normalizedWorkspacePath = workspacePath?.trim();
+  return normalizedWorkspacePath ? { workspacePath: normalizedWorkspacePath } : {};
 }

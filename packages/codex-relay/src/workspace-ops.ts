@@ -234,6 +234,18 @@ export type GitWorktree = {
   prunable: string | null;
 };
 
+export type GitWorktreeRemovalBlockReason = "current" | "dirty" | "locked" | "main" | "not_found";
+
+export class GitWorktreeRemovalBlockedError extends Error {
+  readonly reason: GitWorktreeRemovalBlockReason;
+
+  constructor(reason: GitWorktreeRemovalBlockReason, message: string) {
+    super(message);
+    this.name = "GitWorktreeRemovalBlockedError";
+    this.reason = reason;
+  }
+}
+
 export async function listGitWorktrees(workspacePath: string): Promise<GitWorktree[]> {
   const output = await git(workspacePath, ["worktree", "list", "--porcelain"]);
   return output
@@ -268,6 +280,71 @@ export async function createGitWorktree(input: {
   return worktree;
 }
 
+export async function removeGitWorktree(input: { path: string; workspacePath: string }) {
+  const worktrees = await listGitWorktrees(input.workspacePath);
+  const requestedPath = await realpath(resolve(input.path)).catch(() => undefined);
+  if (!requestedPath) {
+    throw new GitWorktreeRemovalBlockedError(
+      "not_found",
+      "The requested worktree path does not exist.",
+    );
+  }
+
+  let target: GitWorktree | undefined;
+  let targetIndex = -1;
+  for (const [index, worktree] of worktrees.entries()) {
+    const worktreePath = await realpath(resolve(worktree.path)).catch(() => undefined);
+    if (worktreePath === requestedPath) {
+      target = worktree;
+      targetIndex = index;
+      break;
+    }
+  }
+  if (!target) {
+    throw new GitWorktreeRemovalBlockedError(
+      "not_found",
+      "The requested path is not a registered Git worktree.",
+    );
+  }
+  if (targetIndex === 0 || target.bare) {
+    throw new GitWorktreeRemovalBlockedError(
+      "main",
+      "The main Git worktree cannot be removed from Agent Relay.",
+    );
+  }
+
+  const currentWorkspacePath = await realpath(resolve(input.workspacePath));
+  if (requestedPath === currentWorkspacePath) {
+    throw new GitWorktreeRemovalBlockedError(
+      "current",
+      "The currently selected worktree cannot remove itself.",
+    );
+  }
+  if (target.locked) {
+    throw new GitWorktreeRemovalBlockedError(
+      "locked",
+      `The worktree is locked${target.locked === "locked" ? "." : `: ${target.locked}`}`,
+    );
+  }
+
+  const status = await git(target.path, ["status", "--porcelain=v1", "--untracked-files=all"]);
+  if (status.trim()) {
+    throw new GitWorktreeRemovalBlockedError(
+      "dirty",
+      "The worktree has uncommitted or untracked changes. Commit or clean them before removal.",
+    );
+  }
+
+  // Deliberately omit --force: Git remains the final safety boundary.
+  await git(input.workspacePath, ["worktree", "remove", target.path]);
+  return { removedPath: target.path, worktrees: await listGitWorktrees(input.workspacePath) };
+}
+
+export async function pruneGitWorktrees(workspacePath: string) {
+  await git(workspacePath, ["worktree", "prune"]);
+  return listGitWorktrees(workspacePath);
+}
+
 export function parseGitWorktreeBlock(block: string): GitWorktree | undefined {
   const lines = block.split("\n").filter(Boolean);
   const pathLine = lines.find((line) => line.startsWith("worktree "));
@@ -280,12 +357,13 @@ export function parseGitWorktreeBlock(block: string): GitWorktree | undefined {
       ?.slice(prefix.length)
       .trim() || null;
   const branch = value("branch ");
+  const lockedLine = lines.find((line) => line === "locked" || line.startsWith("locked "));
   return {
     bare: lines.includes("bare"),
     branch: branch?.replace(/^refs\/heads\//, "") ?? null,
     detached: lines.includes("detached"),
     head: value("HEAD "),
-    locked: value("locked"),
+    locked: lockedLine?.slice("locked".length).trim() || (lockedLine ? "locked" : null),
     path: pathLine.slice("worktree ".length),
     prunable: value("prunable"),
   };
