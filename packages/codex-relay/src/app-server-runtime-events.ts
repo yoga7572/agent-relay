@@ -43,7 +43,7 @@ import {
   updateThread,
   upsertAppServerItemMessage,
 } from "./thread-store.js";
-import { firstString } from "./workspace-ops.js";
+import { firstNumber, firstString } from "./workspace-ops.js";
 
 const maxRememberedSourceEvents = 20_000;
 
@@ -55,6 +55,7 @@ type ThreadProjectionTracking = {
   lastTurnId?: string;
   observedInputRequest: boolean;
   producedTurnOutput: boolean;
+  reasoningPartsByItemId: Map<string, Map<string, string>>;
 };
 
 type RegisteredLocalUserMessage = {
@@ -62,6 +63,8 @@ type RegisteredLocalUserMessage = {
   content: string;
   id: string;
 };
+
+type AppServerReasoningItem = Extract<AppServerThreadItem, { type: "reasoning" }>;
 
 export type AppServerRuntimeEventProjectionState = {
   activeTurnIdsByThreadId: Map<string, string>;
@@ -143,16 +146,15 @@ export function projectAppServerNotification(
   const turnId =
     firstString(params, ["turnId"]) ?? turnIdFromParams(params) ?? tracking.activeTurnId;
   const canonicalMethod = canonicalNotificationMethod(notification.method);
-  const identityParams =
-    notification.method === "item/agentMessage/delta"
-      ? deltaIdentityParams(state, params, threadId, tracking)
-      : canonicalMethod === "turn-terminal"
-        ? {
-            ...params,
-            relayTerminalError: turnErrorMessage(params),
-            relayTerminalState: terminalTurnState(notification.method, params),
-          }
-        : params;
+  const identityParams = isTextDeltaNotification(notification.method)
+    ? deltaIdentityParams(state, params, threadId, tracking)
+    : canonicalMethod === "turn-terminal"
+      ? {
+          ...params,
+          relayTerminalError: turnErrorMessage(params),
+          relayTerminalState: terminalTurnState(notification.method, params),
+        }
+      : params;
   const sourceEventId = buildSourceEventId(state, {
     itemId: notificationItemId(notification.method, params),
     method: canonicalMethod,
@@ -188,6 +190,19 @@ export function projectAppServerNotification(
       );
     case "item/agentMessage/delta":
       return projectAgentMessageDelta(state, params, threadId, turnId, tracking, sourceEventId);
+    case "item/reasoning/summaryPartAdded":
+      return projectReasoningPartAdded(state, params, threadId, turnId, tracking, sourceEventId);
+    case "item/reasoning/summaryTextDelta":
+    case "item/reasoning/textDelta":
+      return projectReasoningDelta(
+        state,
+        notification.method,
+        params,
+        threadId,
+        turnId,
+        tracking,
+        sourceEventId,
+      );
     case "turn/plan/updated":
       return projectTurnPlan(state, params, threadId, turnId, tracking, sourceEventId);
     case "turn/aborted":
@@ -406,6 +421,7 @@ function projectTurnStarted(
     tracking.deltaOrdinalsByItemId.clear();
     tracking.observedInputRequest = false;
     tracking.producedTurnOutput = false;
+    tracking.reasoningPartsByItemId.clear();
     state.activeTurnIdsByThreadId.set(threadId, turnId);
   }
   const thread = updateThread(state.threads, state.messagesByThreadId, threadId, {
@@ -457,9 +473,45 @@ function projectThreadItem(
       return [];
     }
   }
-  const message = upsertAppServerItemMessage(state.messagesByThreadId, threadId, turnId, item);
+  const existingMessage = state.messagesByThreadId
+    .get(threadId)
+    ?.find((message) => message.id === item.id);
+  let message = upsertAppServerItemMessage(state.messagesByThreadId, threadId, turnId, item);
   if (!message) {
     return [];
+  }
+  if (isReasoningItem(item)) {
+    if (method === "item/started") {
+      const hasStartedContent = reasoningItemHasContent(item);
+      message = updateMessage(state.messagesByThreadId, threadId, item.id, {
+        content:
+          hasStartedContent || !existingMessage?.content
+            ? hasStartedContent
+              ? message.content
+              : ""
+            : existingMessage.content,
+        details:
+          hasStartedContent || !existingMessage?.details
+            ? message.details
+            : existingMessage.details,
+        state: "streaming",
+      });
+      seedReasoningParts(tracking, item);
+    } else {
+      const completedWithoutContent = !reasoningItemHasContent(item);
+      message = updateMessage(state.messagesByThreadId, threadId, item.id, {
+        content:
+          completedWithoutContent && existingMessage?.content
+            ? existingMessage.content
+            : message.content,
+        details:
+          completedWithoutContent && existingMessage?.details
+            ? existingMessage.details
+            : message.details,
+        state: "completed",
+      });
+      tracking.reasoningPartsByItemId.delete(item.id);
+    }
   }
   if (message.role !== "user") {
     tracking.producedTurnOutput = true;
@@ -472,7 +524,7 @@ function projectThreadItem(
     state: "running",
   });
   const type =
-    method === "item/completed" && message.role === "assistant"
+    method === "item/completed" && (message.role === "assistant" || message.kind === "thinking")
       ? "thread.message.completed"
       : "thread.message.created";
   return [
@@ -483,6 +535,106 @@ function projectThreadItem(
       { itemId: message.id, threadId, turnId },
     ),
   ];
+}
+
+function projectReasoningPartAdded(
+  state: AppServerRuntimeEventProjectionState,
+  params: Record<string, unknown> | undefined,
+  threadId: string,
+  turnId: string | undefined,
+  tracking: ThreadProjectionTracking,
+  sourceEventId: string,
+) {
+  const itemId = firstString(params, ["itemId"]);
+  if (!itemId) {
+    return [];
+  }
+  ensureThread(state, threadId, "running");
+  rememberActiveTurn(state, threadId, turnId, tracking);
+  const ensured = ensureReasoningMessage(state, threadId, turnId, itemId);
+  if (ensured.message.state === "completed" || !ensured.created) {
+    return [];
+  }
+  tracking.producedTurnOutput = true;
+  const thread = updateThread(state.threads, state.messagesByThreadId, threadId, {
+    state: "running",
+  });
+  return [
+    runtimeEventDraft(
+      state,
+      sourceEventId,
+      { type: "thread.message.created", thread, message: ensured.message },
+      { identity: "reasoning-created", itemId, threadId, turnId },
+    ),
+  ];
+}
+
+function projectReasoningDelta(
+  state: AppServerRuntimeEventProjectionState,
+  method: "item/reasoning/summaryTextDelta" | "item/reasoning/textDelta",
+  params: Record<string, unknown> | undefined,
+  threadId: string,
+  turnId: string | undefined,
+  tracking: ThreadProjectionTracking,
+  sourceEventId: string,
+) {
+  const itemId = firstString(params, ["itemId"]);
+  const delta = typeof params?.delta === "string" ? params.delta : undefined;
+  if (!itemId || !delta) {
+    return [];
+  }
+  ensureThread(state, threadId, "running");
+  rememberActiveTurn(state, threadId, turnId, tracking);
+  const ensured = ensureReasoningMessage(state, threadId, turnId, itemId);
+  if (ensured.message.state === "completed") {
+    return [];
+  }
+
+  const partKind = method === "item/reasoning/summaryTextDelta" ? "summary" : "content";
+  const partIndex = reasoningPartIndex(params, partKind);
+  const partKey = `${partKind}:${partIndex}`;
+  const parts = reasoningParts(tracking, itemId);
+  const existingPart = parts.get(partKey);
+  const separator = existingPart === undefined && ensured.message.content ? "\n\n" : "";
+  const emittedDelta = `${separator}${delta}`;
+  parts.set(partKey, `${existingPart ?? ""}${delta}`);
+
+  const message = updateMessage(state.messagesByThreadId, threadId, itemId, {
+    content: `${ensured.message.content}${emittedDelta}`,
+    details: reasoningDetailsWithDelta(ensured.message.details, partKind, partIndex, delta),
+    state: "streaming",
+  });
+  const ordinal = (tracking.deltaOrdinalsByItemId.get(itemId) ?? 0) + 1;
+  tracking.deltaOrdinalsByItemId.set(itemId, ordinal);
+  tracking.producedTurnOutput = true;
+  const thread = updateThread(state.threads, state.messagesByThreadId, threadId, {
+    state: "running",
+  });
+  const events: RuntimeEventDraft[] = [];
+  if (ensured.created) {
+    events.push(
+      runtimeEventDraft(
+        state,
+        sourceEventId,
+        { type: "thread.message.created", thread, message: ensured.message },
+        { identity: "reasoning-created", itemId, threadId, turnId },
+      ),
+    );
+  }
+  events.push(
+    runtimeEventDraft(
+      state,
+      sourceEventId,
+      { type: "thread.message.delta", delta: emittedDelta, messageId: itemId, threadId },
+      {
+        identity: { content: message.content, ordinal, partIndex, partKind },
+        itemId,
+        threadId,
+        turnId,
+      },
+    ),
+  );
+  return events;
 }
 
 function projectAgentMessageDelta(
@@ -775,6 +927,8 @@ function sourceIdentityParams(method: string, value: unknown): unknown {
     case "item/completed":
       return { item: params.item };
     case "item/agentMessage/delta":
+    case "item/reasoning/summaryTextDelta":
+    case "item/reasoning/textDelta":
       return {
         delta: params.delta,
         offset: params.relayContentLength,
@@ -796,6 +950,14 @@ function canonicalNotificationMethod(method: string) {
   return ["turn/aborted", "turn/cancelled", "turn/completed", "turn/failed"].includes(method)
     ? "turn-terminal"
     : method;
+}
+
+function isTextDeltaNotification(method: string) {
+  return (
+    method === "item/agentMessage/delta" ||
+    method === "item/reasoning/summaryTextDelta" ||
+    method === "item/reasoning/textDelta"
+  );
 }
 
 function deltaIdentityParams(
@@ -832,6 +994,9 @@ function shouldRememberNotification(method: string) {
     method === "item/started" ||
     method === "item/completed" ||
     method === "item/agentMessage/delta" ||
+    method === "item/reasoning/summaryPartAdded" ||
+    method === "item/reasoning/summaryTextDelta" ||
+    method === "item/reasoning/textDelta" ||
     method === "turn/plan/updated" ||
     method === "turn/aborted" ||
     method === "turn/cancelled" ||
@@ -865,6 +1030,7 @@ function threadTracking(state: AppServerRuntimeEventProjectionState, threadId: s
     finalizedTurnIds: new Set(),
     observedInputRequest: false,
     producedTurnOutput: false,
+    reasoningPartsByItemId: new Map(),
   };
   state.trackingByThreadId.set(threadId, tracking);
   return tracking;
@@ -898,6 +1064,7 @@ function finishTurnTracking(
     tracking.assistantMessageId = undefined;
     tracking.observedInputRequest = false;
     tracking.producedTurnOutput = false;
+    tracking.reasoningPartsByItemId.clear();
     state.localUserMessagesByThreadId.delete(threadId);
   }
 }
@@ -938,12 +1105,82 @@ function upsertSyntheticMessage(
   return appendMessageWithId(messagesByThreadId, threadId, messageId, input);
 }
 
+function ensureReasoningMessage(
+  state: AppServerRuntimeEventProjectionState,
+  threadId: string,
+  turnId: string | undefined,
+  itemId: string,
+) {
+  const existing = state.messagesByThreadId.get(threadId)?.find((message) => message.id === itemId);
+  if (existing) {
+    return { created: false, message: existing };
+  }
+  return {
+    created: true,
+    message: appendMessageWithId(state.messagesByThreadId, threadId, itemId, {
+      role: "reasoning",
+      kind: "thinking",
+      content: "",
+      details: { content: [], summary: [] },
+      state: "streaming",
+      turnId,
+    }),
+  };
+}
+
+function reasoningParts(tracking: ThreadProjectionTracking, itemId: string) {
+  const existing = tracking.reasoningPartsByItemId.get(itemId);
+  if (existing) {
+    return existing;
+  }
+  const parts = new Map<string, string>();
+  tracking.reasoningPartsByItemId.set(itemId, parts);
+  return parts;
+}
+
+function seedReasoningParts(tracking: ThreadProjectionTracking, item: AppServerReasoningItem) {
+  const parts = reasoningParts(tracking, item.id);
+  item.summary?.forEach((value, index) => parts.set(`summary:${index}`, value));
+  item.content?.forEach((value, index) => parts.set(`content:${index}`, value));
+}
+
+function reasoningItemHasContent(item: AppServerReasoningItem) {
+  return [...(item.summary ?? []), ...(item.content ?? [])].some((value) => value.trim());
+}
+
+function reasoningPartIndex(
+  params: Record<string, unknown> | undefined,
+  partKind: "content" | "summary",
+) {
+  return firstNumber(params, [partKind === "summary" ? "summaryIndex" : "contentIndex"]) ?? 0;
+}
+
+function reasoningDetailsWithDelta(
+  details: ChatMessage["details"],
+  partKind: "content" | "summary",
+  partIndex: number,
+  delta: string,
+) {
+  const parts = Array.isArray(details?.[partKind])
+    ? details[partKind].map((value) => (typeof value === "string" ? value : ""))
+    : [];
+  while (parts.length <= partIndex) {
+    parts.push("");
+  }
+  parts[partIndex] = `${parts[partIndex] ?? ""}${delta}`;
+  return { ...details, [partKind]: parts };
+}
+
 function isAppServerThreadItem(value: unknown): value is AppServerThreadItem {
   if (!value || typeof value !== "object") {
     return false;
   }
   const item = value as Record<string, unknown>;
   return typeof item.id === "string" && item.id.length > 0 && typeof item.type === "string";
+}
+
+function isReasoningItem(item: AppServerThreadItem): item is AppServerReasoningItem {
+  return item.type === "reasoning";
 }
 
 function toJsonValue(value: unknown): JsonValue {

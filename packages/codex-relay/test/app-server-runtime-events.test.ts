@@ -166,6 +166,160 @@ describe("app-server runtime event projection", () => {
     expect(state.messagesByThreadId.get("thread-delta")?.[0]?.content).toBe("haha");
   });
 
+  it("streams reasoning summary and text deltas into one completed thinking message", () => {
+    const { mapper, state } = createFixture(["thread-reasoning"]);
+    mapper.projectNotification({
+      method: "turn/started",
+      params: { threadId: "thread-reasoning", turnId: "turn-reasoning" },
+    });
+
+    const started = mapper.projectNotification({
+      method: "item/started",
+      params: {
+        item: { content: [], id: "reasoning-1", summary: [], type: "reasoning" },
+        threadId: "thread-reasoning",
+        turnId: "turn-reasoning",
+      },
+    });
+    const partAdded = {
+      method: "item/reasoning/summaryPartAdded",
+      params: {
+        itemId: "reasoning-1",
+        summaryIndex: 0,
+        threadId: "thread-reasoning",
+        turnId: "turn-reasoning",
+      },
+    } satisfies AppServerNotification;
+    expect(mapper.projectNotification(partAdded)).toEqual([]);
+    expect(mapper.projectNotification(partAdded)).toEqual([]);
+
+    const firstSummary = mapper.projectNotification({
+      method: "item/reasoning/summaryTextDelta",
+      params: {
+        delta: "Need ",
+        itemId: "reasoning-1",
+        summaryIndex: 0,
+        threadId: "thread-reasoning",
+        turnId: "turn-reasoning",
+      },
+    });
+    const secondSummaryChunk = mapper.projectNotification({
+      method: "item/reasoning/summaryTextDelta",
+      params: {
+        delta: "context.",
+        itemId: "reasoning-1",
+        summaryIndex: 0,
+        threadId: "thread-reasoning",
+        turnId: "turn-reasoning",
+      },
+    });
+    const repeatedSummaryChunk = mapper.projectNotification({
+      method: "item/reasoning/summaryTextDelta",
+      params: {
+        delta: "context.",
+        itemId: "reasoning-1",
+        summaryIndex: 0,
+        threadId: "thread-reasoning",
+        turnId: "turn-reasoning",
+      },
+    });
+    mapper.projectNotification({
+      method: "item/reasoning/summaryPartAdded",
+      params: {
+        itemId: "reasoning-1",
+        summaryIndex: 1,
+        threadId: "thread-reasoning",
+        turnId: "turn-reasoning",
+      },
+    });
+    const secondSummary = mapper.projectNotification({
+      method: "item/reasoning/summaryTextDelta",
+      params: {
+        delta: "Check tests.",
+        itemId: "reasoning-1",
+        summaryIndex: 1,
+        threadId: "thread-reasoning",
+        turnId: "turn-reasoning",
+      },
+    });
+    const rawReasoning = mapper.projectNotification({
+      method: "item/reasoning/textDelta",
+      params: {
+        contentIndex: 0,
+        delta: "Raw trace.",
+        itemId: "reasoning-1",
+        threadId: "thread-reasoning",
+        turnId: "turn-reasoning",
+      },
+    });
+    const completedNotification = {
+      method: "item/completed",
+      params: {
+        item: {
+          content: ["Raw trace."],
+          id: "reasoning-1",
+          summary: ["Need context.context.", "Check tests."],
+          type: "reasoning",
+        },
+        threadId: "thread-reasoning",
+        turnId: "turn-reasoning",
+      },
+    } satisfies AppServerNotification;
+    const completed = mapper.projectNotification(completedNotification);
+
+    expect(eventPayload(started[0])).toMatchObject({
+      message: { content: "", kind: "thinking", role: "reasoning", state: "streaming" },
+      type: "thread.message.created",
+    });
+    expect(eventPayload(firstSummary[0])).toMatchObject({ delta: "Need " });
+    expect(eventPayload(secondSummaryChunk[0])).toMatchObject({ delta: "context." });
+    expect(eventPayload(repeatedSummaryChunk[0])).toMatchObject({ delta: "context." });
+    expect(eventPayload(secondSummary[0])).toMatchObject({ delta: "\n\nCheck tests." });
+    expect(eventPayload(rawReasoning[0])).toMatchObject({ delta: "\n\nRaw trace." });
+    expect(eventPayload(completed[0])).toMatchObject({
+      message: {
+        content: "Need context.context.\n\nCheck tests.\n\nRaw trace.",
+        kind: "thinking",
+        state: "completed",
+      },
+      type: "thread.message.completed",
+    });
+    expect(mapper.projectNotification(completedNotification)).toEqual([]);
+    expect(
+      mapper.projectNotification({
+        method: "item/reasoning/textDelta",
+        params: {
+          contentIndex: 0,
+          delta: "late",
+          itemId: "reasoning-1",
+          threadId: "thread-reasoning",
+          turnId: "turn-reasoning",
+        },
+      }),
+    ).toEqual([]);
+    expect(state.messagesByThreadId.get("thread-reasoning")).toEqual([
+      expect.objectContaining({
+        content: "Need context.context.\n\nCheck tests.\n\nRaw trace.",
+        details: {
+          content: ["Raw trace."],
+          summary: ["Need context.context.", "Check tests."],
+        },
+        id: "reasoning-1",
+        state: "completed",
+      }),
+    ]);
+    const eventIds = [
+      ...started,
+      ...firstSummary,
+      ...secondSummaryChunk,
+      ...repeatedSummaryChunk,
+      ...secondSummary,
+      ...rawReasoning,
+      ...completed,
+    ].map((event) => event.eventId);
+    expect(new Set(eventIds).size).toBe(eventIds.length);
+  });
+
   it("reuses the local user message when app-server echoes its canonical item", () => {
     const { mapper, state } = createFixture(["thread-user"]);
     appendMessageWithId(state.messagesByThreadId, "thread-user", "local-user", {

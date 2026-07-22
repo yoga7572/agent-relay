@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { QueuedThreadInput } from "../src/api-schema.js";
 
 import { createApp } from "../src/app.js";
+import { createRelayStateStore } from "../src/relay-state-store.js";
 import {
   applyStreamEvent,
   chatStore$,
@@ -33,6 +34,7 @@ describe("mobile stream contract", () => {
 
   it("feeds server SSE through the same mobile parser and chat reducer used by the app", async () => {
     const workspacePath = await mkdtemp(join(tmpdir(), "codex-relay-workspace-"));
+    const relayStateStore = await createRelayStateStore(join(workspacePath, "relay-state.db"));
     const notificationHandlers = new Set<(notification: unknown) => void>();
     const now = Date.now() / 1000;
     const appServer = {
@@ -43,6 +45,18 @@ describe("mobile stream contract", () => {
       onRequest() {
         return () => undefined;
       },
+      readThread: vi.fn<() => Promise<unknown>>(async () => ({
+        id: "app-thread-mobile-contract",
+        createdAt: now,
+        cwd: workspacePath,
+        modelProvider: "gpt-5.5",
+        name: "Mobile contract",
+        preview: "Mobile contract",
+        source: "app",
+        status: { type: "idle" },
+        turns: [],
+        updatedAt: now,
+      })),
       startThread: vi.fn<() => Promise<unknown>>(async () => ({
         id: "app-thread-mobile-contract",
         createdAt: now,
@@ -72,6 +86,61 @@ describe("mobile stream contract", () => {
                   startedAt: now,
                   completedAt: null,
                 },
+              },
+            });
+            handler({
+              method: "item/started",
+              params: {
+                item: {
+                  content: [],
+                  id: "reasoning-mobile-contract",
+                  summary: [],
+                  type: "reasoning",
+                },
+                threadId: "app-thread-mobile-contract",
+                turnId: "turn-mobile-contract",
+              },
+            });
+            handler({
+              method: "item/reasoning/summaryPartAdded",
+              params: {
+                itemId: "reasoning-mobile-contract",
+                summaryIndex: 0,
+                threadId: "app-thread-mobile-contract",
+                turnId: "turn-mobile-contract",
+              },
+            });
+            handler({
+              method: "item/reasoning/summaryTextDelta",
+              params: {
+                delta: "Inspecting context.",
+                itemId: "reasoning-mobile-contract",
+                summaryIndex: 0,
+                threadId: "app-thread-mobile-contract",
+                turnId: "turn-mobile-contract",
+              },
+            });
+            handler({
+              method: "item/reasoning/textDelta",
+              params: {
+                contentIndex: 0,
+                delta: "Reading files.",
+                itemId: "reasoning-mobile-contract",
+                threadId: "app-thread-mobile-contract",
+                turnId: "turn-mobile-contract",
+              },
+            });
+            handler({
+              method: "item/completed",
+              params: {
+                item: {
+                  content: ["Reading files."],
+                  id: "reasoning-mobile-contract",
+                  summary: ["Inspecting context."],
+                  type: "reasoning",
+                },
+                threadId: "app-thread-mobile-contract",
+                turnId: "turn-mobile-contract",
               },
             });
             handler({
@@ -131,6 +200,9 @@ describe("mobile stream contract", () => {
     };
     const app = createApp({
       appServer: appServer as never,
+      relayStateStore,
+      runtimeId: "runtime-mobile-contract",
+      syncRuntimeMode: "shared_live",
       workspacePath,
     });
 
@@ -145,13 +217,15 @@ describe("mobile stream contract", () => {
       headers: { "content-type": "application/json" },
     });
     const body = await response.text();
-    const terminalIndex = body.indexOf('"state":"completed"');
+    const terminalIndex = body.lastIndexOf('"state":"completed"');
     const assistantIndex = body.indexOf("assistant-mobile-contract");
 
     expect(response.status).toBe(200);
     expect(response.headers.get("content-type")).toContain("text/event-stream");
     expect(assistantIndex).toBeGreaterThan(-1);
     expect(terminalIndex).toBeGreaterThan(assistantIndex);
+    expect(body).toContain('"messageId":"reasoning-mobile-contract"');
+    expect(body).toContain('"delta":"Inspecting context."');
 
     const consumed = consumeAsMobileChatStream(body, "app-thread-mobile-contract");
     expect(consumed.errors).toEqual([]);
@@ -162,8 +236,10 @@ describe("mobile stream contract", () => {
     expect(chatStore$.threadsById["app-thread-mobile-contract"].state.peek()).toBe("completed");
     expect(messages.map((message) => [message.role, message.content])).toEqual([
       ["user", "Reply with hi"],
+      ["reasoning", "Inspecting context.\n\nReading files."],
       ["assistant", "hi"],
     ]);
+    expect(messages.find((message) => message.kind === "thinking")?.state).toBe("completed");
     expect(messages.find((message) => message.role === "assistant")?.state).toBe("completed");
   });
 
