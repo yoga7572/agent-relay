@@ -1,7 +1,12 @@
 import { randomUUID } from "node:crypto";
 
 import type { AppServerNotification, AppServerRequest } from "./app-server.js";
-import type { RelayStateStore, RuntimeEvent, RuntimeEventInput } from "./relay-state-store.js";
+import type {
+  RelayStateStore,
+  RuntimeEvent,
+  RuntimeEventInput,
+  RuntimeEventReplayWindow,
+} from "./relay-state-store.js";
 
 export type CanonicalRuntimeEvent = RuntimeEvent;
 
@@ -11,8 +16,31 @@ export type RuntimeEventDraft = Omit<RuntimeEventInput, "eventId"> & {
 
 export type RuntimeEventProjectorStore = Pick<
   RelayStateStore,
-  "appendEvent" | "latestSeq" | "listEventsAfter"
+  "appendEvent" | "eventReplayWindow" | "latestSeq" | "listEventsAfter"
 >;
+
+export class RuntimeEventReplayGapError extends Error {
+  readonly afterSeq: number;
+  readonly code = "event_replay_gap";
+  readonly earliestSeq?: number;
+  readonly latestSeq: number;
+
+  constructor(afterSeq: number, window: RuntimeEventReplayWindow) {
+    const available =
+      window.earliestSeq === undefined
+        ? `no retained events before high-water ${window.latestSeq}`
+        : `retained events start at ${window.earliestSeq}`;
+    super(`Event replay cursor ${afterSeq} is outside the available window; ${available}.`);
+    this.name = "RuntimeEventReplayGapError";
+    this.afterSeq = afterSeq;
+    this.earliestSeq = window.earliestSeq;
+    this.latestSeq = window.latestSeq;
+  }
+}
+
+export function isRuntimeEventReplayGapError(error: unknown): error is RuntimeEventReplayGapError {
+  return error instanceof RuntimeEventReplayGapError;
+}
 
 export type AppServerRuntimeEventSource = {
   onNotification(handler: (notification: AppServerNotification) => void): () => void;
@@ -129,9 +157,13 @@ export class RuntimeEventProjector {
     };
 
     const barrierSeq = await this.enqueueOperation(async () => {
-      const latestSeq = await this.options.store.latestSeq();
+      const replayWindow = await this.options.store.eventReplayWindow();
+      const requestedAfterSeq = options.afterSeq;
+      if (requestedAfterSeq !== undefined && replayCursorHasGap(requestedAfterSeq, replayWindow)) {
+        throw new RuntimeEventReplayGapError(requestedAfterSeq, replayWindow);
+      }
       this.addSubscriber(subscriber);
-      return latestSeq;
+      return replayWindow.latestSeq;
     });
     const afterSeq = options.afterSeq ?? barrierSeq;
 
@@ -320,6 +352,16 @@ function matchesSubscriber(event: CanonicalRuntimeEvent, subscriber: Subscriber)
     event.threadId === subscriber.threadId &&
     (subscriber.runtimeId === undefined || event.runtimeId === subscriber.runtimeId)
   );
+}
+
+function replayCursorHasGap(afterSeq: number, window: RuntimeEventReplayWindow) {
+  if (afterSeq > window.latestSeq) {
+    return true;
+  }
+  if (window.earliestSeq === undefined) {
+    return afterSeq < window.latestSeq;
+  }
+  return afterSeq < window.earliestSeq - 1;
 }
 
 function assertSequence(value: number | undefined, name: string) {

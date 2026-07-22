@@ -115,6 +115,56 @@ describe("persistent app-server stream", () => {
       },
     });
   });
+
+  it("returns event_replay_gap when retention has removed the requested cursor range", async () => {
+    const workspacePath = await mkdtemp(join(tmpdir(), "agent-relay-replay-gap-"));
+    temporaryDirectories.push(workspacePath);
+    const store = await createRelayStateStore(join(workspacePath, "relay-state.db"));
+    for (let index = 1; index <= 3; index += 1) {
+      await store.appendEvent({
+        eventId: `expired-${index}`,
+        payload: { type: "probe" },
+        runtimeId: "runtime-shared",
+        threadId: "shared-thread",
+        type: "probe",
+      });
+    }
+    await store.pruneEvents({ maxAgeMs: 60_000, maxEvents: 1 });
+    const appServer = {
+      onNotification: () => () => undefined,
+      onRequest: () => () => undefined,
+      readThread: vi.fn<() => Promise<unknown>>(async () => ({
+        id: "shared-thread",
+        createdAt: Date.now() / 1000,
+        cwd: workspacePath,
+        modelProvider: "proxy",
+        name: "Shared thread",
+        preview: "Shared thread",
+        source: "app",
+        status: { type: "idle" },
+        turns: [],
+        updatedAt: Date.now() / 1000,
+      })),
+    };
+    const app = createApp({
+      appServer: appServer as never,
+      relayStateStore: store,
+      runtimeId: "runtime-shared",
+      syncRuntimeMode: "shared_live",
+      workspacePath,
+    });
+
+    const response = await app.request("/v1/threads/shared-thread/runs/stream", {
+      body: JSON.stringify({ afterSeq: 0 }),
+      headers: { "content-type": "application/json" },
+      method: "POST",
+    });
+    const body = await response.text();
+
+    expect(response.status).toBe(200);
+    expect(body).toContain('"code":"event_replay_gap"');
+    expect(body).toContain("retained events start at 3");
+  });
 });
 
 function emit(handlers: Set<(value: never) => void>, value: unknown) {

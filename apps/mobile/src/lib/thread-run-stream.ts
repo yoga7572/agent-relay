@@ -2,6 +2,7 @@ import {
   StreamThreadRunEventSchema,
   type QueuedThreadInput,
   type StreamThreadRunEvent,
+  type ThreadState,
 } from "codex-relay/api-schema";
 
 export type DecodeStreamPayload = (payload: unknown) => unknown;
@@ -18,7 +19,15 @@ export type HandleThreadRunStreamEventOptions = {
     threadId: string,
     target: Extract<StreamThreadRunEvent, { type: "thread.preview_target.detected" }>["target"],
   ) => void;
+  onReplayGap?: (threadId: string, message: string) => void;
   onTerminal?: (threadId: string, event: StreamThreadRunEvent) => void;
+};
+
+export type RecoverThreadEventReplayGapOptions = {
+  fetchSnapshotAndReseed: () => Promise<ThreadState | undefined>;
+  isActiveThread: () => boolean;
+  reconnect: () => void;
+  resetCursor: () => void;
 };
 
 export type CompleteThreadRunSessionOptions = {
@@ -140,6 +149,10 @@ export function handleThreadRunStreamEvent(
   event: StreamThreadRunEvent,
   options: HandleThreadRunStreamEventOptions,
 ) {
+  if (isThreadEventReplayGap(event)) {
+    options.onReplayGap?.(options.fallbackThreadId, event.error.message);
+    return;
+  }
   if (event.type === "thread.preview_target.detected") {
     options.onPreviewTarget?.(event.threadId, event.target);
   }
@@ -149,6 +162,22 @@ export function handleThreadRunStreamEvent(
       "thread" in event && event.thread ? event.thread.id : options.fallbackThreadId;
     options.onTerminal?.(terminalThreadId, event);
   }
+}
+
+export function isThreadEventReplayGap(
+  event: StreamThreadRunEvent,
+): event is Extract<StreamThreadRunEvent, { type: "thread.error" }> {
+  return event.type === "thread.error" && event.error.code === "event_replay_gap";
+}
+
+export async function recoverThreadEventReplayGap(options: RecoverThreadEventReplayGapOptions) {
+  options.resetCursor();
+  const state = await options.fetchSnapshotAndReseed();
+  if (state === "running" && options.isActiveThread()) {
+    options.reconnect();
+    return "reconnected" as const;
+  }
+  return state ? ("snapshot_refreshed" as const) : ("failed" as const);
 }
 
 export function completeThreadRunSession(options: CompleteThreadRunSessionOptions) {

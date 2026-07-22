@@ -121,7 +121,11 @@ import {
   type ThreadPresence,
   type ThreadPresenceHeartbeatController,
 } from "@/lib/thread-presence";
-import { completeThreadRunSession, handleThreadRunStreamEvent } from "@/lib/thread-run-stream";
+import {
+  completeThreadRunSession,
+  handleThreadRunStreamEvent,
+  recoverThreadEventReplayGap,
+} from "@/lib/thread-run-stream";
 import { createThreadStreamCursorStore } from "@/lib/thread-stream-cursor";
 import { readCachedWorkspaceRuntimePreferences } from "@/lib/workspace-runtime-preferences-cache";
 import {
@@ -988,6 +992,19 @@ export function ChatScreen({ initialPairingUrl }: ChatScreenProps = {}) {
     ],
   );
 
+  const recoverThreadAfterReplayGap = useCallback(
+    async (threadId: string) => {
+      setConnection("checking");
+      await recoverThreadEventReplayGap({
+        fetchSnapshotAndReseed: () => syncThreadSnapshot(threadId),
+        isActiveThread: () => chatStore$.activeThreadId.peek() === threadId,
+        reconnect: () => requestThreadStreamReconnect(threadId),
+        resetCursor: () => threadStreamCursor.reset(threadId),
+      });
+    },
+    [syncThreadSnapshot, threadStreamCursor],
+  );
+
   const recoverPromptRunAfterEarlyStreamLoss = useCallback(
     async (threadId: string, fallbackError: string, restorePrompt: () => void) => {
       const state = await syncThreadSnapshot(threadId);
@@ -1017,6 +1034,7 @@ export function ChatScreen({ initialPairingUrl }: ChatScreenProps = {}) {
       const streamGeneration = streamGenerationRef.current + 1;
       streamGenerationRef.current = streamGeneration;
       let receivedStreamEvent = false;
+      let recoveringReplayGap = false;
       let sawTerminalStreamEvent = false;
       markStreamActivity();
       setThreadRunningState(queryClient, threadId, true);
@@ -1049,6 +1067,12 @@ export function ChatScreen({ initialPairingUrl }: ChatScreenProps = {}) {
                 [previewThreadId]: target,
               }));
             },
+            onReplayGap(replayThreadId) {
+              recoveringReplayGap = true;
+              activeStreamRef.current?.close();
+              activeStreamRef.current = undefined;
+              void recoverThreadAfterReplayGap(replayThreadId);
+            },
             onTerminal(terminalThreadId, terminalEvent) {
               sawTerminalStreamEvent = true;
               completeThreadRunSession({
@@ -1069,6 +1093,9 @@ export function ChatScreen({ initialPairingUrl }: ChatScreenProps = {}) {
           if (streamGeneration !== streamGenerationRef.current) {
             return;
           }
+          if (recoveringReplayGap) {
+            return;
+          }
           activeStreamRef.current?.close();
           activeStreamRef.current = undefined;
           if (receivedStreamEvent) {
@@ -1082,6 +1109,9 @@ export function ChatScreen({ initialPairingUrl }: ChatScreenProps = {}) {
             return;
           }
           activeStreamRef.current = undefined;
+          if (recoveringReplayGap) {
+            return;
+          }
           if (!receivedStreamEvent) {
             void recoverThreadAfterStreamLoss(
               threadId,
@@ -1107,6 +1137,7 @@ export function ChatScreen({ initialPairingUrl }: ChatScreenProps = {}) {
       decideThreadStreamEvent,
       detachCurrentStream,
       markStreamActivity,
+      recoverThreadAfterReplayGap,
       recoverThreadAfterStreamLoss,
       reseedThreadStreamCursor,
       refreshUsageStatus,
@@ -1871,6 +1902,7 @@ export function ChatScreen({ initialPairingUrl }: ChatScreenProps = {}) {
       const streamGeneration = streamGenerationRef.current + 1;
       streamGenerationRef.current = streamGeneration;
       let receivedStreamEvent = false;
+      let recoveringReplayGap = false;
       let sawTerminalStreamEvent = false;
       markStreamActivity();
       const restorePrompt = () => {
@@ -1925,6 +1957,12 @@ export function ChatScreen({ initialPairingUrl }: ChatScreenProps = {}) {
                   [previewThreadId]: target,
                 }));
               },
+              onReplayGap(replayThreadId) {
+                recoveringReplayGap = true;
+                activeStreamRef.current?.close();
+                activeStreamRef.current = undefined;
+                void recoverThreadAfterReplayGap(replayThreadId);
+              },
               onTerminal(terminalThreadId, terminalEvent) {
                 sawTerminalStreamEvent = true;
                 completeThreadRunSession({
@@ -1945,6 +1983,9 @@ export function ChatScreen({ initialPairingUrl }: ChatScreenProps = {}) {
             if (streamGeneration !== streamGenerationRef.current) {
               return;
             }
+            if (recoveringReplayGap) {
+              return;
+            }
             activeStreamRef.current?.close();
             activeStreamRef.current = undefined;
             if (receivedStreamEvent) {
@@ -1960,6 +2001,9 @@ export function ChatScreen({ initialPairingUrl }: ChatScreenProps = {}) {
               return;
             }
             activeStreamRef.current = undefined;
+            if (recoveringReplayGap) {
+              return;
+            }
             if (!receivedStreamEvent) {
               void recoverPromptRunAfterEarlyStreamLoss(
                 runThreadId,

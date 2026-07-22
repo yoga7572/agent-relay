@@ -14,6 +14,7 @@ import {
   CreateThreadResponseSchema,
   DeleteThreadResponseSchema,
   EncryptedPayloadSchema,
+  FileAttachmentUploadResponseSchema,
   ForkThreadRequestSchema,
   ImageAttachmentUploadResponseSchema,
   InterruptThreadRunResponseSchema,
@@ -83,6 +84,7 @@ import {
   type CreateThreadResponse,
   type DesktopSyncRuntimeMode,
   type ErrorResponse,
+  type FileAttachmentUploadResponse,
   type ImageAttachmentUploadResponse,
   type ListThreadsResponse,
   type ListWorkspaceFilesResponse,
@@ -233,6 +235,7 @@ import {
   agentMessageParts,
   localImageAttachmentDetails,
   materializeDataUriImage,
+  saveUploadedFileAttachment,
   uploadedImagePathFromId,
   imageMimeType,
   saveUploadedImageAttachment,
@@ -338,7 +341,11 @@ import {
   type PairingOptions,
 } from "./request-auth.js";
 import type { JsonValue, QueuedInput, RelayStateStore } from "./relay-state-store.js";
-import { RuntimeEventProjector, type RuntimeEventDraft } from "./runtime-event-projector.js";
+import {
+  RuntimeEventProjector,
+  isRuntimeEventReplayGapError,
+  type RuntimeEventDraft,
+} from "./runtime-event-projector.js";
 import {
   attachProjectedThreadStream,
   runProjectedAppServerPrompt,
@@ -3078,6 +3085,55 @@ export function createApp(options: AppOptions = {}) {
     }
   });
 
+  app.post(apiPaths.fileAttachments, async (c) => {
+    let body: Record<string, unknown>;
+    try {
+      body = await c.req.parseBody({ all: true });
+    } catch (error) {
+      return secureJson(
+        c,
+        options.pairing,
+        secureSessionsByTokenHash,
+        apiError("invalid_multipart", errorMessage(error)),
+        400,
+      );
+    }
+
+    const files = Object.values(body).flatMap((value) =>
+      Array.isArray(value) ? value : value ? [value] : [],
+    );
+    const uploadedFiles = files.filter(isUploadedFile).slice(0, 6);
+    if (uploadedFiles.length === 0) {
+      return secureJson(
+        c,
+        options.pairing,
+        secureSessionsByTokenHash,
+        apiError("missing_file", "Upload at least one file."),
+        400,
+      );
+    }
+
+    try {
+      const attachments = await Promise.all(uploadedFiles.map(saveUploadedFileAttachment));
+      relayDebugLog("file_attachment.uploaded", {
+        count: attachments.length,
+        names: attachments.map((attachment) => attachment.name),
+      });
+      const response: FileAttachmentUploadResponse = FileAttachmentUploadResponseSchema.parse({
+        attachments,
+      });
+      return secureJson(c, options.pairing, secureSessionsByTokenHash, response, 201);
+    } catch (error) {
+      return secureJson(
+        c,
+        options.pairing,
+        secureSessionsByTokenHash,
+        apiError("file_upload_failed", errorMessage(error)),
+        400,
+      );
+    }
+  });
+
   app.get("/v1/attachments/images/:attachmentId", async (c) => {
     const attachmentId = c.req.param("attachmentId");
     const filePath = uploadedImagePathFromId(attachmentId);
@@ -5537,7 +5593,10 @@ export function createApp(options: AppOptions = {}) {
                 sendSse(controller, encoder, secureSession, {
                   type: "thread.error",
                   thread: knownThread,
-                  error: apiError("event_replay_failed", errorMessage(error)).error,
+                  error: apiError(
+                    isRuntimeEventReplayGapError(error) ? error.code : "event_replay_failed",
+                    errorMessage(error),
+                  ).error,
                 });
               })
               .finally(() => {
@@ -5564,6 +5623,13 @@ export function createApp(options: AppOptions = {}) {
                 error: errorMessage(error),
                 threadId,
               });
+              if (isRuntimeEventReplayGapError(error)) {
+                sendSse(controller, encoder, secureSession, {
+                  type: "thread.error",
+                  thread: knownThread,
+                  error: apiError(error.code, error.message).error,
+                });
+              }
             },
             originClientId,
             projector: runtimeEventProjector,

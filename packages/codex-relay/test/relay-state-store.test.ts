@@ -57,6 +57,7 @@ describe("relay state store", () => {
     expect(duplicate).toEqual(first);
     expect([first.seq, second.seq, third.seq]).toEqual([1, 2, 3]);
     expect(await store.latestSeq()).toBe(3);
+    expect(await store.eventReplayWindow()).toEqual({ earliestSeq: 1, latestSeq: 3 });
     expect(await store.listEventsAfter(first.seq, { runtimeId: "runtime-shared" })).toEqual([
       second,
     ]);
@@ -232,6 +233,7 @@ describe("relay state store", () => {
       "event-5",
       "event-6",
     ]);
+    expect(await store.eventReplayWindow()).toEqual({ earliestSeq: 4, latestSeq: 6 });
 
     expect(await store.pruneEvents({ maxAgeMs: 0, maxEvents: 0, now: 20_000 })).toEqual({
       deleted: 3,
@@ -239,6 +241,7 @@ describe("relay state store", () => {
       remaining: 0,
     });
     expect(await store.latestSeq()).toBe(6);
+    expect(await store.eventReplayWindow()).toEqual({ latestSeq: 6 });
   });
 });
 

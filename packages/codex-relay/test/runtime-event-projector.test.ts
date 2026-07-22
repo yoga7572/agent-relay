@@ -6,9 +6,11 @@ import type {
   RuntimeEvent,
   RuntimeEventInput,
   RuntimeEventListOptions,
+  RuntimeEventReplayWindow,
 } from "../src/relay-state-store.js";
 import {
   RuntimeEventProjector,
+  RuntimeEventReplayGapError,
   type AppServerRuntimeEventSource,
   type RuntimeEventProjectorStore,
 } from "../src/runtime-event-projector.js";
@@ -153,6 +155,39 @@ describe("RuntimeEventProjector", () => {
     expect(received).toEqual([1, 2, 3, 4]);
   });
 
+  it("rejects a cursor behind the retained replay window instead of silently skipping events", async () => {
+    const store = new MemoryRuntimeEventStore();
+    for (let index = 1; index <= 4; index += 1) {
+      await store.appendEvent({
+        ...draft(`event-${index}`, "thread-1"),
+        eventId: `event-${index}`,
+      });
+    }
+    store.pruneThrough(2);
+    const projector = new RuntimeEventProjector({ store });
+    const onEvent = vi.fn<(event: RuntimeEvent) => void>();
+
+    await expect(
+      projector.subscribe({ afterSeq: 0, onEvent, threadId: "thread-1" }),
+    ).rejects.toEqual(
+      expect.objectContaining<Partial<RuntimeEventReplayGapError>>({
+        afterSeq: 0,
+        code: "event_replay_gap",
+        earliestSeq: 3,
+        latestSeq: 4,
+      }),
+    );
+    expect(onEvent).not.toHaveBeenCalled();
+
+    const retained: number[] = [];
+    await projector.subscribe({
+      afterSeq: 2,
+      onEvent: (event) => void retained.push(event.seq),
+      threadId: "thread-1",
+    });
+    expect(retained).toEqual([3, 4]);
+  });
+
   it("does not fan out an idempotently re-appended event", async () => {
     const store = new MemoryRuntimeEventStore();
     const projector = new RuntimeEventProjector({ store });
@@ -234,6 +269,7 @@ class MemoryRuntimeEventStore implements RuntimeEventProjectorStore {
   appendGate?: Promise<void>;
   readonly appendStarted = deferred<void>();
   readonly events: RuntimeEvent[] = [];
+  latestSequence = 0;
   listGate?: ReturnType<typeof deferred<void>>;
   readonly listStarted = deferred<void>();
   onAppend?: (event: RuntimeEvent) => void;
@@ -253,7 +289,7 @@ class MemoryRuntimeEventStore implements RuntimeEventProjectorStore {
       ...input,
       createdAt,
       occurredAt: input.occurredAt ?? createdAt,
-      seq: this.events.length + 1,
+      seq: ++this.latestSequence,
     };
     this.events.push(event);
     this.onAppend?.(event);
@@ -261,7 +297,14 @@ class MemoryRuntimeEventStore implements RuntimeEventProjectorStore {
   }
 
   async latestSeq() {
-    return this.events.at(-1)?.seq ?? 0;
+    return this.latestSequence;
+  }
+
+  async eventReplayWindow(): Promise<RuntimeEventReplayWindow> {
+    return {
+      ...(this.events[0] ? { earliestSeq: this.events[0].seq } : {}),
+      latestSeq: this.latestSequence,
+    };
   }
 
   async listEventsAfter(afterSeq: number, options: RuntimeEventListOptions = {}) {
@@ -274,6 +317,11 @@ class MemoryRuntimeEventStore implements RuntimeEventProjectorStore {
         (options.threadId === undefined || event.threadId === options.threadId) &&
         (options.runtimeId === undefined || event.runtimeId === options.runtimeId),
     );
+  }
+
+  pruneThrough(seq: number) {
+    const firstRetainedIndex = this.events.findIndex((event) => event.seq > seq);
+    this.events.splice(0, firstRetainedIndex === -1 ? this.events.length : firstRetainedIndex);
   }
 }
 

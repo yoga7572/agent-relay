@@ -53,6 +53,11 @@ export type RuntimeEventListOptions = {
   throughSeq?: number;
 };
 
+export type RuntimeEventReplayWindow = {
+  earliestSeq?: number;
+  latestSeq: number;
+};
+
 export type ThreadRuntimeOwnerKind = "desktop" | "relay" | "shared";
 
 export type ThreadRuntimeOwnerInput = {
@@ -205,6 +210,7 @@ export type RelayStateStore = {
   getThreadRuntimeOwner(threadId: string): Promise<ThreadRuntimeOwner | undefined>;
   latestDesktopCanary(status?: DesktopCanaryStatus): Promise<DesktopCanary | undefined>;
   latestSeq(): Promise<number>;
+  eventReplayWindow(): Promise<RuntimeEventReplayWindow>;
   listDesktopCanaries(options?: DesktopCanaryListOptions): Promise<DesktopCanary[]>;
   listEventsAfter(afterSeq: number, options?: RuntimeEventListOptions): Promise<RuntimeEvent[]>;
   listQueuedInputs(options?: QueuedInputListOptions): Promise<QueuedInput[]>;
@@ -380,10 +386,14 @@ export async function createRelayStateStore(path: string): Promise<RelayStateSto
     return row ? parseDesktopCanary(row) : undefined;
   }
 
-  async function latestSeq(database: StateQueryableDatabase = db) {
+  async function eventReplayWindow(
+    database: StateQueryableDatabase = db,
+  ): Promise<RuntimeEventReplayWindow> {
     const row = await database
       .prepare(
-        `SELECT MAX(value) AS seq
+        `SELECT
+           (SELECT MIN(seq) FROM runtime_events) AS earliestSeq,
+           MAX(value) AS latestSeq
          FROM (
            SELECT COALESCE(MAX(seq), 0) AS value FROM runtime_events
            UNION ALL
@@ -394,7 +404,17 @@ export async function createRelayStateStore(path: string): Promise<RelayStateSto
          )`,
       )
       .get();
-    return Number(row?.seq ?? 0);
+    return {
+      earliestSeq:
+        row?.earliestSeq === null || row?.earliestSeq === undefined
+          ? undefined
+          : Number(row.earliestSeq),
+      latestSeq: Number(row?.latestSeq ?? 0),
+    };
+  }
+
+  async function latestSeq(database: StateQueryableDatabase = db) {
+    return (await eventReplayWindow(database)).latestSeq;
   }
 
   return {
@@ -587,6 +607,7 @@ export async function createRelayStateStore(path: string): Promise<RelayStateSto
       return row ? parseDesktopCanary(row) : undefined;
     },
 
+    eventReplayWindow,
     latestSeq,
 
     async listDesktopCanaries(options = {}) {
