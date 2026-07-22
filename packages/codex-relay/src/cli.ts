@@ -80,6 +80,9 @@ Examples:
   )
   .action(async (options) => {
     clearLegacyCodexDesktopOverride();
+    if (process.env.CODEX_RELAY_APP_SERVER_MODE?.trim().toLowerCase() === "daemon") {
+      delete process.env.CODEX_RELAY_APP_SERVER_MODE;
+    }
     if (options.debug) {
       process.env.CODEX_RELAY_DEBUG = "1";
     }

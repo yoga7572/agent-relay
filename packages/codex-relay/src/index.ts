@@ -15,7 +15,7 @@ import {
   resolveCodexSharedAppServerSocketPath,
 } from "./codex-binary.js";
 import { isRelayDebugEnabled, relayDebugLog } from "./debug-log.js";
-import { readDesktopSyncState } from "./desktop-sync.js";
+import { readDesktopSyncState, shouldAttachDesktopSync } from "./desktop-sync.js";
 import {
   createPairingQrPayload,
   getConnectUrlCandidates,
@@ -76,9 +76,33 @@ const relayStateStore = await createRelayStateStore(
     ])),
 );
 await relayStateStore.pruneEvents();
-let appServerMode = resolveCodexAppServerMode();
-let appServer = new CodexAppServerClient();
+const requestedAppServerMode = resolveCodexAppServerMode();
+let appServerMode = requestedAppServerMode;
 let appServerDegradedReason: string | undefined;
+let verifiedDesktopSyncFingerprint: string | undefined;
+if (requestedAppServerMode === "daemon") {
+  try {
+    const canAttachDesktopSync = await shouldAttachDesktopSync();
+    const desktopSyncState = canAttachDesktopSync ? await readDesktopSyncState() : undefined;
+    if (desktopSyncState?.status === "verified") {
+      verifiedDesktopSyncFingerprint = desktopSyncState.fingerprint;
+    }
+  } catch (error) {
+    relayDebugLog("app_server.desktop_sync_canary.check_failed", {
+      message: error instanceof Error ? error.message : String(error),
+    });
+  }
+  if (!verifiedDesktopSyncFingerprint) {
+    appServerDegradedReason =
+      "Desktop sync canary is not verified for the current App, daemon, provider, and protocol fingerprint.";
+    relayDebugLog("app_server.desktop_sync_canary.rejected", {
+      requestedMode: requestedAppServerMode,
+    });
+    process.env.CODEX_RELAY_APP_SERVER_MODE = "stdio";
+    appServerMode = "stdio";
+  }
+}
+let appServer = new CodexAppServerClient();
 if (appServerMode !== "stdio") {
   try {
     await appServer.initialize();
@@ -96,15 +120,14 @@ if (appServerMode !== "stdio") {
 }
 const syncRuntimeMode = appServerDegradedReason
   ? "degraded"
-  : appServerMode === "stdio"
-    ? "relay_private"
-    : "shared_live";
-const desktopSyncState = appServerMode === "stdio" ? undefined : await readDesktopSyncState();
+  : appServerMode === "daemon" && verifiedDesktopSyncFingerprint
+    ? "shared_live"
+    : "relay_private";
 const runtimeId = createHash("sha256")
   .update(
-    appServerMode === "stdio"
-      ? `relay-private:${process.pid}:${Date.now()}:${randomBytes(16).toString("hex")}`
-      : `desktop-shared:${desktopSyncState?.fingerprint ?? resolveCodexSharedAppServerSocketPath()}`,
+    appServerMode === "daemon" && verifiedDesktopSyncFingerprint
+      ? `desktop-shared:${verifiedDesktopSyncFingerprint}`
+      : `relay-private:${process.pid}:${Date.now()}:${randomBytes(16).toString("hex")}`,
   )
   .digest("hex");
 process.once("SIGINT", () => stopAppServer(130));
@@ -201,6 +224,8 @@ serve(
       appServerSocketPath:
         appServerMode === "daemon" ? resolveCodexSharedAppServerSocketPath() : undefined,
       appServerStateUpdatedAt: new Date().toISOString(),
+      runtimeId,
+      syncRuntimeMode,
       connectUrl,
       connectUrlCandidates,
       host: hostname,
@@ -395,6 +420,8 @@ async function writeServerState(details: {
   appServerMode: "daemon" | "socket" | "stdio";
   appServerSocketPath?: string;
   appServerStateUpdatedAt: string;
+  runtimeId: string;
+  syncRuntimeMode: "shared_live" | "desktop_private" | "relay_private" | "degraded";
   connectUrl: string;
   connectUrlCandidates: ConnectUrlCandidate[];
   host: string;
