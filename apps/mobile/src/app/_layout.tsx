@@ -83,6 +83,14 @@ TextInputWithDefaults.defaultProps = {
   maxFontSizeMultiplier: 1,
 };
 
+const hotUpdaterBaseUrl = process.env.EXPO_PUBLIC_HOT_UPDATER_BASE_URL?.trim();
+
+if (hotUpdaterBaseUrl) {
+  HotUpdater.init({
+    baseURL: hotUpdaterBaseUrl,
+  });
+}
+
 async function checkForLaunchUpdate() {
   addHotUpdaterLog(
     "info",
@@ -144,6 +152,10 @@ function TabLayout() {
   }, [fontsLoaded]);
 
   useEffect(() => {
+    if (!hotUpdaterBaseUrl) {
+      return;
+    }
+
     const unsubscribeProgress = HotUpdater.addListener("onProgress", (event) => {
       addHotUpdaterLog("info", "OTA download progress", formatHotUpdaterProgress(event));
     });
@@ -260,14 +272,6 @@ function TabLayout() {
       </ThemeProvider>
     </PersistQueryClientProvider>
   );
-}
-
-const hotUpdaterBaseUrl = process.env.EXPO_PUBLIC_HOT_UPDATER_BASE_URL?.trim();
-
-if (hotUpdaterBaseUrl) {
-  HotUpdater.init({
-    baseURL: hotUpdaterBaseUrl,
-  });
 }
 
 export default TabLayout;
