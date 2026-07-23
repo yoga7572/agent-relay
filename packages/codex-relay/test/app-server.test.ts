@@ -1,5 +1,5 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { access, mkdir, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
+import { access, chmod, mkdir, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -24,6 +24,8 @@ type SharedSocketServer = {
   connections: WebSocket[];
   requests: JsonRpcRequest[];
 };
+
+const socketTempRoot = process.platform === "darwin" ? "/tmp" : tmpdir();
 
 describe("CodexAppServerClient shared socket mode", () => {
   afterEach(() => {
@@ -80,6 +82,61 @@ describe("CodexAppServerClient shared socket mode", () => {
       await rm(codexHome, { force: true, recursive: true });
     }
   });
+
+  it.skipIf(process.platform === "win32")(
+    "waits for a slow relay-owned app-server to create its Unix socket",
+    async () => {
+      const codexHome = await mkdtemp(join(socketTempRoot, "agent-relay-slow-app-server-"));
+      const fakeCodexBinary = join(codexHome, "fake-codex");
+      await writeFile(
+        fakeCodexBinary,
+        `#!/usr/bin/env node
+import { mkdir } from "node:fs/promises";
+import { createServer } from "node:http";
+import { join } from "node:path";
+import { setTimeout } from "node:timers/promises";
+import { WebSocketServer } from ${JSON.stringify(import.meta.resolve("ws"))};
+
+await setTimeout(4_000);
+const socketPath = join(process.env.CODEX_HOME, "agent-relay", "app-server.sock");
+await mkdir(join(process.env.CODEX_HOME, "agent-relay"), { recursive: true });
+const server = createServer();
+const webSocketServer = new WebSocketServer({ server });
+webSocketServer.on("connection", (socket) => {
+  socket.on("message", (data) => {
+    const request = JSON.parse(String(data));
+    socket.send(JSON.stringify({
+      id: request.id,
+      result: request.method === "model/list" ? { data: [] } : {},
+    }));
+  });
+});
+await new Promise((resolve, reject) => {
+  server.once("error", reject);
+  server.listen(socketPath, () => {
+    server.off("error", reject);
+    resolve();
+  });
+});
+process.stdin.resume();
+`,
+      );
+      await chmod(fakeCodexBinary, 0o755);
+      vi.stubEnv("CODEX_BIN", fakeCodexBinary);
+      vi.stubEnv("CODEX_HOME", codexHome);
+      vi.stubEnv("CODEX_RELAY_APP_SERVER_MODE", "socket");
+      const client = new CodexAppServerClient();
+
+      try {
+        await client.initialize();
+        await expect(client.listModels()).resolves.toEqual([]);
+      } finally {
+        client.close();
+        await rm(codexHome, { force: true, recursive: true });
+      }
+    },
+    12_000,
+  );
 
   it("removes a stale socket file before spawning its own shared app-server", async () => {
     const codexHome = await mkdtemp(join(tmpdir(), "codex-relay-app-server-"));

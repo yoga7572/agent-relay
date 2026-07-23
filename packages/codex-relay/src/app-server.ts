@@ -985,7 +985,7 @@ async function startSharedCodexAppServer(env: NodeJS.ProcessEnv = process.env) {
   });
 
   const remoteAddress = resolveCodexSharedAppServerConnectAddress(process.platform, env);
-  for (let attempt = 0; attempt < 100; attempt += 1) {
+  for (let attempt = 0; attempt < 600; attempt += 1) {
     if (spawnError) {
       throw new Error(`Failed to start the shared Codex app-server: ${spawnError.message}`);
     }
