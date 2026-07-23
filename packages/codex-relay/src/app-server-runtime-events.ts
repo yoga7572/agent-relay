@@ -887,12 +887,17 @@ function projectCommandOutputDelta(
   const thread = updateThread(state.threads, state.messagesByThreadId, threadId, {
     state: "running",
   });
+  // item/completed publishes the authoritative accumulated output; avoid
+  // persisting a growing full-message snapshot for every output chunk.
+  if (existing) {
+    return [];
+  }
   return [
     runtimeEventDraft(
       state,
       sourceEventId,
       { type: "thread.message.created", thread, message },
-      { identity: { ordinal, output }, itemId, threadId, turnId },
+      { identity: { ordinal }, itemId, threadId, turnId },
     ),
   ];
 }

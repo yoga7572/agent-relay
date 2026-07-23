@@ -416,6 +416,23 @@ describe("app-server runtime event projection", () => {
       method: "item/commandExecution/outputDelta",
       params: { delta: "ha", itemId: "command-live", threadId, turnId },
     });
+    const commandDeltaDrafts = [firstCommand, secondCommand];
+    for (let index = 0; index < 100; index += 1) {
+      commandDeltaDrafts.push(
+        await publish({
+          method: "item/commandExecution/outputDelta",
+          params: { delta: ".", itemId: "command-live", threadId, turnId },
+        }),
+      );
+    }
+    const orphanCommandStarted = await publish({
+      method: "item/commandExecution/outputDelta",
+      params: { delta: "first", itemId: "command-without-start", threadId, turnId },
+    });
+    const orphanCommandContinued = await publish({
+      method: "item/commandExecution/outputDelta",
+      params: { delta: "second", itemId: "command-without-start", threadId, turnId },
+    });
     await publish({
       method: "item/fileChange/patchUpdated",
       params: {
@@ -496,7 +513,17 @@ describe("app-server runtime event projection", () => {
     subscription.close();
     projector.dispose();
 
-    expect(firstCommand[0]?.eventId).not.toBe(secondCommand[0]?.eventId);
+    expect(commandDeltaDrafts).toEqual(commandDeltaDrafts.map(() => []));
+    expect(orphanCommandStarted).toMatchObject([
+      {
+        payload: {
+          message: { details: { output: "first" }, id: "command-without-start" },
+          type: "thread.message.created",
+        },
+        type: "thread.message.created",
+      },
+    ]);
+    expect(orphanCommandContinued).toEqual([]);
     const replayedSeqs = replayed.map((event) => event.seq);
     expect(replayedSeqs).toEqual([...replayedSeqs].sort((left, right) => left - right));
     const replayedMessages = new Map(
@@ -507,7 +534,7 @@ describe("app-server runtime event projection", () => {
       ),
     );
     expect(replayedMessages.get("command-live")).toMatchObject({
-      details: { output: "haha", status: "completed" },
+      details: { output: `haha${".".repeat(100)}`, status: "completed" },
       state: "completed",
     });
     expect(replayedMessages.get("file-live")).toMatchObject({
