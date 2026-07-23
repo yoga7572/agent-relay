@@ -28,50 +28,40 @@ export function connect(path: string): Database {
     url: databaseUrl(path),
   });
   const lock = createExclusiveLock();
-  const executor =
-    path === ":memory:"
-      ? {
-          execute(statement: { sql: string; args: InValue[] }) {
-            return lock(() => client.execute(statement));
-          },
-        }
-      : client;
+  const executor = {
+    execute(statement: { sql: string; args: InValue[] }) {
+      return lock(() => client.execute(statement));
+    },
+  };
   const database = createQueryableDatabase(executor);
+  const transactionDatabase = createQueryableDatabase(client);
 
   return {
     ...database,
     exec(sql) {
-      return path === ":memory:"
-        ? lock(() => client.executeMultiple(sql))
-        : client.executeMultiple(sql);
+      return lock(() => client.executeMultiple(sql));
     },
     transaction(callback) {
-      if (path === ":memory:") {
-        const transactionDatabase = createQueryableDatabase(client);
-        return () =>
-          lock(async () => {
-            await client.execute("BEGIN IMMEDIATE");
+      return () =>
+        lock(async () => {
+          await client.execute("BEGIN IMMEDIATE");
+          try {
+            const result = await callback(transactionDatabase);
+            await client.execute("COMMIT");
+            return result;
+          } catch (error) {
             try {
-              const result = await callback(transactionDatabase);
-              await client.execute("COMMIT");
-              return result;
-            } catch (error) {
               await client.execute("ROLLBACK");
-              throw error;
+            } catch (rollbackError) {
+              client.close();
+              throw new AggregateError(
+                [error, rollbackError],
+                "libSQL transaction and rollback both failed; the database connection was closed.",
+              );
             }
-          });
-      }
-
-      return async () => {
-        const transaction = await client.transaction("write");
-        try {
-          const result = await callback(createQueryableDatabase(transaction));
-          await transaction.commit();
-          return result;
-        } finally {
-          transaction.close();
-        }
-      };
+            throw error;
+          }
+        });
     },
   };
 }

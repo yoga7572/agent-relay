@@ -1,4 +1,4 @@
-import { mkdtemp, readdir, rm } from "node:fs/promises";
+import { mkdtemp, readdir, readlink, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -173,6 +173,110 @@ describe("pairing session store", () => {
       { value: "existing" },
     ]);
   });
+
+  it("serializes file-backed writes outside a rolled-back transaction", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "codex-relay-transaction-lock-"));
+    const path = join(directory, "state.db");
+    const database = connect(path);
+
+    try {
+      await database.exec("CREATE TABLE values_table (value TEXT PRIMARY KEY)");
+      await database.prepare("INSERT INTO values_table (value) VALUES (?)").run("existing");
+      let signalTransactionStarted!: () => void;
+      const transactionStarted = new Promise<void>((resolve) => {
+        signalTransactionStarted = resolve;
+      });
+      let resumeTransaction!: () => void;
+      const transactionPaused = new Promise<void>((resolve) => {
+        resumeTransaction = resolve;
+      });
+      const transaction = database.transaction(async (transactionDatabase) => {
+        await transactionDatabase
+          .prepare("INSERT INTO values_table (value) VALUES (?)")
+          .run("rolled-back");
+        signalTransactionStarted();
+        await transactionPaused;
+        throw new Error("rollback probe");
+      })();
+      await transactionStarted;
+
+      const concurrentWrite = database
+        .prepare("INSERT INTO values_table (value) VALUES (?)")
+        .run("concurrent");
+      resumeTransaction();
+
+      await expect(transaction).rejects.toThrow("rollback probe");
+      await concurrentWrite;
+      expect(await database.prepare("SELECT value FROM values_table ORDER BY value").all()).toEqual(
+        [{ value: "concurrent" }, { value: "existing" }],
+      );
+    } finally {
+      await rm(directory, { force: true, recursive: true });
+    }
+  });
+
+  it("rolls back and reuses a file connection when commit fails", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "codex-relay-transaction-commit-"));
+    const path = join(directory, "state.db");
+    const database = connect(path);
+
+    try {
+      await database.exec(`
+        PRAGMA foreign_keys = ON;
+        CREATE TABLE parents (id INTEGER PRIMARY KEY);
+        CREATE TABLE children (
+          parent_id INTEGER REFERENCES parents(id) DEFERRABLE INITIALLY DEFERRED
+        );
+      `);
+
+      await expect(
+        database.transaction(async (transactionDatabase) => {
+          await transactionDatabase.prepare("INSERT INTO children (parent_id) VALUES (?)").run(42);
+        })(),
+      ).rejects.toThrow(/FOREIGN KEY constraint failed/);
+      expect(await database.prepare("SELECT COUNT(*) AS count FROM children").get()).toEqual({
+        count: 0,
+      });
+
+      await database.transaction(async (transactionDatabase) => {
+        await transactionDatabase.prepare("INSERT INTO parents (id) VALUES (?)").run(42);
+        await transactionDatabase.prepare("INSERT INTO children (parent_id) VALUES (?)").run(42);
+      })();
+      expect(await database.prepare("SELECT COUNT(*) AS count FROM children").get()).toEqual({
+        count: 1,
+      });
+    } finally {
+      await rm(directory, { force: true, recursive: true });
+    }
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "keeps file descriptors bounded across file-backed transactions",
+    async () => {
+      const directory = await mkdtemp(join(tmpdir(), "codex-relay-transaction-fds-"));
+      const path = join(directory, "state.db");
+      const database = connect(path);
+
+      try {
+        await database.exec("CREATE TABLE values_table (value INTEGER PRIMARY KEY)");
+        const baseline = await databaseFileDescriptorCount(path);
+        let peak = baseline;
+
+        for (let value = 0; value < 128; value += 1) {
+          await database.transaction(async (transactionDatabase) => {
+            await transactionDatabase
+              .prepare("INSERT INTO values_table (value) VALUES (?)")
+              .run(value);
+          })();
+          peak = Math.max(peak, await databaseFileDescriptorCount(path));
+        }
+
+        expect(peak - baseline).toBeLessThanOrEqual(8);
+      } finally {
+        await rm(directory, { force: true, recursive: true });
+      }
+    },
+  );
 
   it("adds secure-session columns to an older auth database schema", async () => {
     const directory = await mkdtemp(join(tmpdir(), "codex-relay-old-schema-"));
@@ -437,4 +541,13 @@ function createOldSchemaAuthDatabase(path: string) {
 
 async function memoryDatabaseEntries() {
   return (await readdir(tmpdir())).filter((entry) => entry.startsWith("codex-relay-memory-"));
+}
+
+async function databaseFileDescriptorCount(databasePath: string) {
+  const directory = process.platform === "darwin" ? "/dev/fd" : "/proc/self/fd";
+  const entries = await readdir(directory);
+  const targets = await Promise.all(
+    entries.map((entry) => readlink(join(directory, entry)).catch(() => undefined)),
+  );
+  return targets.filter((target) => target?.startsWith(databasePath)).length;
 }
