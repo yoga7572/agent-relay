@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { createApp } from "../src/app.js";
+import { createTursoPairingSessionStore } from "../src/pairing-store.js";
 import { createRelayStateStore } from "../src/relay-state-store.js";
 
 const temporaryDirectories: string[] = [];
@@ -185,6 +186,120 @@ describe("persistent app-server stream", () => {
     expect(body).toContain("retained events start at 3");
   });
 
+  it("supersedes stale passive streams per paired client without affecting another client", async () => {
+    const workspacePath = await mkdtemp(join(tmpdir(), "agent-relay-stream-supersede-"));
+    temporaryDirectories.push(workspacePath);
+    const store = await createRelayStateStore(join(workspacePath, "relay-state.db"));
+    const sessions = await createTursoPairingSessionStore(":memory:");
+    const expiresAt = Date.now() + 60_000;
+    await sessions.createSession("token-a", { clientSessionId: "phone-a", expiresAt });
+    await sessions.createSession("token-b", { clientSessionId: "phone-b", expiresAt });
+    const notificationHandlers = new Set<(notification: never) => void>();
+    const requestHandlers = new Set<(request: never) => void>();
+    const now = Date.now() / 1_000;
+    const appServer = {
+      onNotification(handler: (notification: never) => void) {
+        notificationHandlers.add(handler);
+        return () => notificationHandlers.delete(handler);
+      },
+      onRequest(handler: (request: never) => void) {
+        requestHandlers.add(handler);
+        return () => requestHandlers.delete(handler);
+      },
+      readThread: vi.fn<() => Promise<unknown>>(async () => ({
+        id: "shared-thread",
+        createdAt: now,
+        cwd: workspacePath,
+        modelProvider: "proxy",
+        name: "Shared thread",
+        preview: "Shared thread",
+        source: "app",
+        status: { type: "active" },
+        turns: [],
+        updatedAt: now,
+      })),
+      resumeThread: vi.fn<() => Promise<unknown>>(async () => ({
+        id: "shared-thread",
+        createdAt: now,
+        cwd: workspacePath,
+        modelProvider: "proxy",
+        name: "Shared thread",
+        preview: "Shared thread",
+        source: "app",
+        status: { type: "active" },
+        turns: [],
+        updatedAt: now,
+      })),
+    };
+    const app = createApp({
+      appServer: appServer as never,
+      pairing: {
+        createClientToken: () => "unused-token",
+        hashClientToken: (token) => token,
+        sessions,
+        tokenTtlMs: 60_000,
+      },
+      relayStateStore: store,
+      runtimeId: "runtime-shared",
+      syncRuntimeMode: "shared_live",
+      workspacePath,
+    });
+    const request = (token: string) =>
+      app.request("/v1/threads/shared-thread/runs/stream", {
+        body: JSON.stringify({ afterSeq: 0 }),
+        headers: {
+          authorization: `Bearer ${token}`,
+          "content-type": "application/json",
+        },
+        method: "POST",
+      });
+
+    const first = await request("token-a");
+    expect(first.status).toBe(200);
+    const firstClosed = first.text();
+    await sessions.rotateSession("token-a", "token-a2", {
+      clientSessionId: "phone-a",
+      expiresAt,
+    });
+    const second = await request("token-a2");
+    expect(second.status).toBe(200);
+    await expect(withTimeout(firstClosed)).resolves.toEqual(expect.any(String));
+
+    const secondClosed = second.text();
+    const activeA = await request("token-a2");
+    expect(activeA.status).toBe(200);
+    await expect(withTimeout(secondClosed)).resolves.toEqual(expect.any(String));
+    const activeB = await request("token-b");
+    expect(activeB.status).toBe(200);
+
+    emit(notificationHandlers, {
+      method: "turn/started",
+      params: { threadId: "shared-thread", turnId: "turn-shared" },
+    });
+    emit(notificationHandlers, {
+      method: "item/agentMessage/delta",
+      params: {
+        delta: "shared live output",
+        itemId: "assistant-shared",
+        threadId: "shared-thread",
+        turnId: "turn-shared",
+      },
+    });
+    emit(notificationHandlers, {
+      method: "turn/completed",
+      params: {
+        threadId: "shared-thread",
+        turn: { id: "turn-shared", items: [], status: "completed" },
+        turnId: "turn-shared",
+      },
+    });
+    const [bodyA, bodyB] = await Promise.all([activeA.text(), activeB.text()]);
+
+    expect(bodyA).toContain("shared live output");
+    expect(bodyB).toContain("shared live output");
+    expect(appServer.resumeThread).toHaveBeenCalledTimes(1);
+  });
+
   it("reports a clear error when the Relay connection cannot subscribe to a Desktop thread", async () => {
     const workspacePath = await mkdtemp(join(tmpdir(), "agent-relay-subscription-error-"));
     temporaryDirectories.push(workspacePath);
@@ -236,4 +351,23 @@ function emit(handlers: Set<(value: never) => void>, value: unknown) {
   for (const handler of handlers) {
     handler(value as never);
   }
+}
+
+function withTimeout<T>(promise: Promise<T>, timeoutMs = 1_000) {
+  return new Promise<T>((resolve, reject) => {
+    const timeout = setTimeout(
+      () => reject(new Error("Timed out waiting for stream closure.")),
+      timeoutMs,
+    );
+    void promise.then(
+      (value) => {
+        clearTimeout(timeout);
+        resolve(value);
+      },
+      (error: unknown) => {
+        clearTimeout(timeout);
+        reject(error);
+      },
+    );
+  });
 }

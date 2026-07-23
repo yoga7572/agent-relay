@@ -527,6 +527,10 @@ export function createApp(options: AppOptions = {}) {
       : "authenticated-client";
   };
   const activeStreamControllers = new Set<ReadableStreamDefaultController<Uint8Array>>();
+  const passiveThreadStreamsByClient = new Map<
+    string,
+    { close: (reason?: unknown) => void; token: object }
+  >();
   const syncThread = (thread: ThreadSummary, owner: ThreadRuntimeOwner): ThreadSummary =>
     ThreadSummarySchema.parse({
       ...thread,
@@ -1783,6 +1787,10 @@ export function createApp(options: AppOptions = {}) {
 
     const result = await options.pairing.sessions.clearAll();
     secureSessionsByTokenHash.clear();
+    for (const stream of passiveThreadStreamsByClient.values()) {
+      stream.close("pairings-cleared");
+    }
+    passiveThreadStreamsByClient.clear();
     closeActiveStreamControllers(activeStreamControllers);
     options.pairing.onPairingsCleared?.(result);
     return c.json({ ok: true, ...result });
@@ -5665,6 +5673,12 @@ export function createApp(options: AppOptions = {}) {
       c.req.header("authorization"),
       options.pairing,
     );
+    const authenticatedClientId = options.pairing
+      ? await authenticatedClientIdForRequest(c)
+      : undefined;
+    const passiveStreamKey = authenticatedClientId
+      ? `${authenticatedClientId}\u0000${threadId}`
+      : undefined;
     let releaseAppServerSubscription = (): void => undefined;
     if (appServerThreadSubscriptions) {
       try {
@@ -5687,9 +5701,40 @@ export function createApp(options: AppOptions = {}) {
         );
       }
     }
+    if (runOptions.prompt && passiveStreamKey) {
+      passiveThreadStreamsByClient.get(passiveStreamKey)?.close("superseded-by-prompt");
+    }
     let streamController: ReadableStreamDefaultController<Uint8Array> | undefined;
     let closeProjectedClient = (): void => undefined;
+    const streamToken = {};
+    let clientClosed = false;
     let streamSettled = false;
+    let stopPreviewMonitor = (): void => undefined;
+    const closeClientStream = (reason?: unknown) => {
+      if (clientClosed) {
+        return;
+      }
+      clientClosed = true;
+      streamSettled = true;
+      if (
+        passiveStreamKey &&
+        passiveThreadStreamsByClient.get(passiveStreamKey)?.token === streamToken
+      ) {
+        passiveThreadStreamsByClient.delete(passiveStreamKey);
+      }
+      closeProjectedClient();
+      releaseAppServerSubscription();
+      if (streamController) {
+        activeStreamControllers.delete(streamController);
+        closeSseController(streamController);
+      }
+      stopPreviewMonitor();
+      stopPreviewMonitor = () => undefined;
+      relayDebugLog("thread.stream.client_closed", {
+        reason: debugReason(reason),
+        threadId,
+      });
+    };
     const stream = new ReadableStream<Uint8Array>({
       start(controller) {
         streamController = controller;
@@ -5698,7 +5743,7 @@ export function createApp(options: AppOptions = {}) {
           mode: !runOptions.prompt && appServer ? "attach" : "run",
           threadId,
         });
-        const stopPreviewMonitor = startWebPreviewTargetMonitor({
+        stopPreviewMonitor = startWebPreviewTargetMonitor({
           bridgeUrl: c.req.url,
           send(target) {
             if (runtimeEventProjector && appServerEventMapper) {
@@ -5721,6 +5766,14 @@ export function createApp(options: AppOptions = {}) {
             });
           },
         });
+        if (!runOptions.prompt && passiveStreamKey) {
+          const previous = passiveThreadStreamsByClient.get(passiveStreamKey);
+          passiveThreadStreamsByClient.set(passiveStreamKey, {
+            close: closeClientStream,
+            token: streamToken,
+          });
+          previous?.close("superseded");
+        }
         if (runtimeEventProjector && appServerEventMapper && appServer) {
           const sendProjectedEvent = (
             event: StreamThreadRunEvent,
@@ -5761,6 +5814,10 @@ export function createApp(options: AppOptions = {}) {
             })
               .then(async (attachment) => {
                 closeProjectedClient = attachment.close;
+                if (clientClosed) {
+                  attachment.close();
+                  return;
+                }
                 if (knownThread.state !== "running") {
                   await runtimeEventProjector.publish({
                     eventId: `relay-attach-state:${relayRuntimeId}:${threadId}:${randomUUID()}`,
@@ -5786,12 +5843,8 @@ export function createApp(options: AppOptions = {}) {
                 });
               })
               .finally(() => {
-                streamSettled = true;
-                releaseAppServerSubscription();
                 relayDebugLog("thread.stream.finished", { mode: "projected-attach", threadId });
-                activeStreamControllers.delete(controller);
-                stopPreviewMonitor();
-                closeSseController(controller);
+                closeClientStream("projected-attach-finished");
               });
             return;
           }
@@ -5829,6 +5882,10 @@ export function createApp(options: AppOptions = {}) {
           })
             .then(async (run) => {
               closeProjectedClient = run.detachClient;
+              if (clientClosed) {
+                run.detachClient();
+                return;
+              }
               await run.completion;
             })
             .catch((error: unknown) => {
@@ -5838,12 +5895,8 @@ export function createApp(options: AppOptions = {}) {
               });
             })
             .finally(() => {
-              streamSettled = true;
-              releaseAppServerSubscription();
               relayDebugLog("thread.stream.finished", { mode: "projected-run", threadId });
-              activeStreamControllers.delete(controller);
-              stopPreviewMonitor();
-              closeSseController(controller);
+              closeClientStream("projected-run-finished");
             });
           return;
         }
@@ -5858,11 +5911,8 @@ export function createApp(options: AppOptions = {}) {
             threadId,
             threads,
           }).finally(() => {
-            streamSettled = true;
-            releaseAppServerSubscription();
             relayDebugLog("thread.stream.finished", { mode: "attach", threadId });
-            activeStreamControllers.delete(controller);
-            stopPreviewMonitor();
+            closeClientStream("attach-finished");
           });
           return;
         }
@@ -5876,12 +5926,8 @@ export function createApp(options: AppOptions = {}) {
               "Running-thread stream attachment requires the Codex app-server.",
             ).error,
           });
-          closeSseController(controller);
-          streamSettled = true;
-          releaseAppServerSubscription();
           relayDebugLog("thread.stream.finished", { mode: "unsupported", threadId });
-          activeStreamControllers.delete(controller);
-          stopPreviewMonitor();
+          closeClientStream("unsupported");
           return;
         }
         const skills = runOptions.skills ?? [];
@@ -5906,19 +5952,12 @@ export function createApp(options: AppOptions = {}) {
           runOptions,
           threads,
         }).finally(() => {
-          streamSettled = true;
-          releaseAppServerSubscription();
           relayDebugLog("thread.stream.finished", { mode: "run", threadId });
-          activeStreamControllers.delete(controller);
-          stopPreviewMonitor();
+          closeClientStream("run-finished");
         });
       },
       cancel(reason) {
-        closeProjectedClient();
-        releaseAppServerSubscription();
-        if (streamController) {
-          activeStreamControllers.delete(streamController);
-        }
+        closeClientStream(reason);
         relayDebugLog("thread.stream.cancelled_by_client", {
           reason: debugReason(reason),
           settled: streamSettled,
