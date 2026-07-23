@@ -4,6 +4,8 @@ import {
   eventsAfterThreadSnapshot,
   mobileThreadStreamMode,
   nextThreadSyncSnapshotBufferSize,
+  passiveThreadStreamReconnectDelayMs,
+  startPassiveThreadStreamReconnect,
   startThreadSyncBarrierWatchdog,
   startThreadSyncProtocolRetry,
   threadSyncBarrierTimeoutMs,
@@ -103,6 +105,34 @@ describe("mobile stream snapshot reconciliation", () => {
     });
     scheduled?.();
     expect(onRetry).toHaveBeenCalledOnce();
+  });
+
+  it("backs off passive stream reconnects and allows stale retries to be cancelled", () => {
+    let scheduled: (() => void) | undefined;
+    const cancelTimeout = vi.fn<(handle: unknown) => void>();
+    const onReconnect = vi.fn<() => void>();
+    startPassiveThreadStreamReconnect(onReconnect, {
+      cancelTimeout,
+      scheduleTimeout(callback, timeoutMs) {
+        expect(timeoutMs).toBe(passiveThreadStreamReconnectDelayMs);
+        scheduled = callback;
+        return "passive-reconnect-timer";
+      },
+    });
+    scheduled?.();
+    expect(onReconnect).toHaveBeenCalledOnce();
+
+    const clear = startPassiveThreadStreamReconnect(onReconnect, {
+      cancelTimeout,
+      scheduleTimeout(callback) {
+        scheduled = callback;
+        return "stale-passive-reconnect-timer";
+      },
+    });
+    clear();
+    scheduled?.();
+    expect(cancelTimeout).toHaveBeenCalledWith("stale-passive-reconnect-timer");
+    expect(onReconnect).toHaveBeenCalledOnce();
   });
 
   it("rejects overflow errors before the attachment barrier", () => {

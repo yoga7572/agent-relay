@@ -9,6 +9,7 @@ import {
 export type DecodeStreamPayload = (payload: unknown) => unknown;
 
 export const threadSyncBarrierTimeoutMs = 15_000;
+export const passiveThreadStreamReconnectDelayMs = 2_000;
 export const threadSyncProtocolRetryDelayMs = 5_000;
 export const threadSyncProtocolFailureLimit = 2;
 export const threadSyncSnapshotBufferByteLimit = 1024 * 1024;
@@ -124,6 +125,13 @@ export function startThreadSyncProtocolRetry(
   options: ThreadSyncBarrierWatchdogOptions = {},
 ) {
   return startOneShotTimer(onRetry, threadSyncProtocolRetryDelayMs, options);
+}
+
+export function startPassiveThreadStreamReconnect(
+  onReconnect: () => void,
+  options: ThreadSyncBarrierWatchdogOptions = {},
+) {
+  return startOneShotTimer(onReconnect, passiveThreadStreamReconnectDelayMs, options);
 }
 
 export function threadSyncRecoveryAfterFailure(

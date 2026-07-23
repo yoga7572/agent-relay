@@ -140,6 +140,7 @@ import {
   mobileThreadStreamMode,
   nextThreadSyncSnapshotBufferSize,
   recoverThreadEventReplayGap,
+  startPassiveThreadStreamReconnect,
   startThreadSyncBarrierWatchdog,
   startThreadSyncProtocolRetry,
   threadSyncEventBeforeAttachmentError,
@@ -467,6 +468,9 @@ export function ChatScreen({ initialPairingUrl }: ChatScreenProps = {}) {
   const snapshotProtocolFailuresRef = useRef(new Map<string, number>());
   const snapshotProtocolPausedThreadsRef = useRef(new Set<string>());
   const snapshotProtocolRetryRef = useRef<{ cancel: () => void; threadId: string } | undefined>(
+    undefined,
+  );
+  const passiveStreamRetryRef = useRef<{ cancel: () => void; threadId: string } | undefined>(
     undefined,
   );
   const messageLoadingLeaseCounterRef = useRef(0);
@@ -825,12 +829,22 @@ export function ChatScreen({ initialPairingUrl }: ChatScreenProps = {}) {
     snapshotProtocolFailuresRef.current.delete(retry.threadId);
   }, []);
 
+  const clearPassiveStreamRetry = useCallback((threadId?: string) => {
+    const retry = passiveStreamRetryRef.current;
+    if (!retry || (threadId && retry.threadId !== threadId)) {
+      return;
+    }
+    passiveStreamRetryRef.current = undefined;
+    retry.cancel();
+  }, []);
+
   const detachCurrentStream = useCallback(() => {
+    clearPassiveStreamRetry();
     clearSnapshotProtocolRetry();
     streamGenerationRef.current += 1;
     activeStreamRef.current?.close();
     activeStreamRef.current = undefined;
-  }, [clearSnapshotProtocolRetry]);
+  }, [clearPassiveStreamRetry, clearSnapshotProtocolRetry]);
 
   const markStreamActivity = useCallback(() => {
     lastStreamActivityAtRef.current = Date.now();
@@ -1194,6 +1208,57 @@ export function ChatScreen({ initialPairingUrl }: ChatScreenProps = {}) {
       }
     },
     [queryClient],
+  );
+
+  const recoverPassiveThreadStream = useCallback(
+    (threadId: string, streamGeneration: number) => {
+      if (
+        streamGeneration !== streamGenerationRef.current ||
+        chatStore$.activeThreadId.peek() !== threadId ||
+        passiveStreamRetryRef.current?.threadId === threadId
+      ) {
+        return;
+      }
+      passiveStreamRetryRef.current?.cancel();
+      setConnection("checking");
+      const cancel = startPassiveThreadStreamReconnect(() => {
+        if (passiveStreamRetryRef.current?.threadId === threadId) {
+          passiveStreamRetryRef.current = undefined;
+        }
+        void (async () => {
+          await refreshSession().catch(() => false);
+          syncPairedSessionState();
+          await syncThreadSnapshot(threadId);
+          if (
+            streamGeneration !== streamGenerationRef.current ||
+            !screenFocusedRef.current ||
+            chatStore$.activeThreadId.peek() !== threadId
+          ) {
+            return;
+          }
+          const listedResponse = queryClient.getQueryData<ListThreadsResponse>(
+            serverStateKeys.threads(),
+          );
+          const detail = queryClient.getQueryData<ThreadDetailResponse>(
+            serverStateKeys.thread(threadId),
+          );
+          const thread =
+            detail?.thread ??
+            listedResponse?.threads.find((candidate) => candidate.id === threadId);
+          const provider = thread?.provider ?? providerFromThreadId(threadId) ?? "codex";
+          if (
+            mobileThreadStreamMode(thread, {
+              listSource: listedResponse?.source,
+              provider,
+            }) !== undefined
+          ) {
+            requestThreadStreamReconnect(threadId);
+          }
+        })();
+      });
+      passiveStreamRetryRef.current = { cancel, threadId };
+    },
+    [queryClient, syncPairedSessionState, syncThreadSnapshot],
   );
 
   const recoverThreadAfterStreamLoss = useCallback(
@@ -1771,13 +1836,14 @@ export function ChatScreen({ initialPairingUrl }: ChatScreenProps = {}) {
           }
           activeStreamRef.current?.close();
           activeStreamRef.current = undefined;
-          void syncThreadSnapshot(threadId);
+          recoverPassiveThreadStream(threadId, streamGeneration);
         },
         onClose() {
           if (streamGeneration !== streamGenerationRef.current) {
             return;
           }
           activeStreamRef.current = undefined;
+          recoverPassiveThreadStream(threadId, streamGeneration);
         },
       });
       activeStreamRef.current = { kind: "mirror", threadId, close };
@@ -1788,8 +1854,8 @@ export function ChatScreen({ initialPairingUrl }: ChatScreenProps = {}) {
       detachCurrentStream,
       markStreamActivity,
       queryClient,
+      recoverPassiveThreadStream,
       reseedThreadStreamCursor,
-      syncThreadSnapshot,
       threadStreamCursor,
     ],
   );
