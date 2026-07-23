@@ -14,7 +14,7 @@ import type {
   ThreadSummary,
 } from "codex-relay/api-schema";
 
-import { mergeThreadStreamDelta } from "../lib/thread-stream-delta.js";
+import { mergeThreadStreamDelta } from "../lib/thread-stream-delta";
 
 import { resetWorkspacePreviewState } from "./workspace-preview-store";
 
