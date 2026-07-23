@@ -22,6 +22,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { ThemedText } from "@/components/themed-text";
 import { Colors, Spacing } from "@/constants/theme";
 import { runningTurnStartedAt } from "@/lib/running-turn";
+import { shouldBlockTimelineForSnapshot } from "@/lib/thread-snapshot-recovery";
 
 import { MessageBubble } from "./MessageBubble";
 import { messageItemType, messageKeyExtractor } from "./timeline-message-items";
@@ -78,8 +79,9 @@ export function MessageTimeline({
   const extraContentPadding = useSharedValue(0);
   const contentRevealProgress = useSharedValue(0);
   const hasRows = rows.length > 0;
+  const blocksTimeline = shouldBlockTimelineForSnapshot(isLoading, rows.length);
   const isTimelineReady = !hasRows || settledTimelineKey === timelineKey;
-  const showLoadingConversation = isLoading || (hasRows && !isTimelineReady);
+  const showLoadingConversation = blocksTimeline || (hasRows && !isTimelineReady);
   const timelineContentStyle = useAnimatedStyle(() => ({
     opacity: contentRevealProgress.value,
     transform: [{ translateY: TIMELINE_CONTENT_SETTLE_OFFSET * (1 - contentRevealProgress.value) }],
@@ -97,7 +99,7 @@ export function MessageTimeline({
   }, [timelineKey]);
 
   useEffect(() => {
-    if (isLoading || !hasRows) {
+    if (!hasRows) {
       return;
     }
     let didCancel = false;
@@ -116,7 +118,7 @@ export function MessageTimeline({
         cancelAnimationFrame(settleFrame);
       }
     };
-  }, [hasRows, isLoading, timelineKey]);
+  }, [hasRows, timelineKey]);
 
   useEffect(() => {
     contentRevealProgress.value = withTiming(showLoadingConversation ? 0 : 1, {
@@ -143,7 +145,7 @@ export function MessageTimeline({
 
   return (
     <View onTouchStart={onKeyboardDismissRequest} style={styles.transitionHost}>
-      {!isLoading ? (
+      {!blocksTimeline ? (
         rows.length === 0 && !isRunning ? (
           <Animated.View style={[styles.transitionScene, timelineContentStyle]}>
             <View style={styles.empty}>

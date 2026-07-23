@@ -83,6 +83,10 @@ import {
 } from "@/lib/haptics";
 import { runtimePreferencesForWorkspace } from "@/lib/runtime-preferences";
 import {
+  type ThreadSnapshotErrors,
+  updateThreadSnapshotError,
+} from "@/lib/thread-snapshot-recovery";
+import {
   applyStreamEventToServerState,
   checkoutWorkspaceBranchServerState,
   clearThreadGoalServerState,
@@ -253,6 +257,7 @@ export function ChatScreen({ initialPairingUrl }: ChatScreenProps = {}) {
   const [connectionErrorToast, setConnectionErrorToast] = useState<
     { id: number; message: string } | undefined
   >(undefined);
+  const [threadSnapshotErrors, setThreadSnapshotErrors] = useState<ThreadSnapshotErrors>({});
   const [cameraPermission, requestCameraPermission] = useCameraPermissions();
   const usesExpandedSidebar = width >= EXPANDED_DRAWER_BREAKPOINT;
   const usesWideLayout = width >= THREE_PANE_LAYOUT_BREAKPOINT;
@@ -593,11 +598,14 @@ export function ChatScreen({ initialPairingUrl }: ChatScreenProps = {}) {
   const isLoadingSelectedThreadMessages = activeThreadId
     ? threadMessagesLoadingByThreadId[activeThreadId] === true
     : false;
+  const activeThreadSnapshotError = activeThreadId
+    ? threadSnapshotErrors[activeThreadId]
+    : undefined;
   const isLoadingMessages =
     !!activeThreadId &&
     !activeThreadDetailQuery.data &&
     !isRunningAppThread &&
-    (isLoadingSelectedThreadMessages || (activeThread?.messageCount ?? 0) > 0);
+    isLoadingSelectedThreadMessages;
   const contextWindowUsage = contextWindowQuery.data?.usage ?? undefined;
   const queuedPrompts = useMemo(
     () => queuedInputsQuery.data?.inputs ?? [],
@@ -753,8 +761,7 @@ export function ChatScreen({ initialPairingUrl }: ChatScreenProps = {}) {
   }, []);
 
   const syncThreadSnapshot = useCallback(
-    async (threadId: string, options: { setOfflineOnError?: boolean } = {}) => {
-      const setOfflineOnError = options.setOfflineOnError ?? true;
+    async (threadId: string) => {
       setThreadMessagesLoading(threadId, true);
       try {
         const response = await fetchThreadState(queryClient, threadId);
@@ -766,6 +773,9 @@ export function ChatScreen({ initialPairingUrl }: ChatScreenProps = {}) {
           });
         }
         syncPairedSessionState();
+        setThreadSnapshotErrors((current) =>
+          updateThreadSnapshotError(current, threadId, undefined),
+        );
         if (chatStore$.activeThreadId.peek() !== threadId) {
           return response.thread.state;
         }
@@ -784,9 +794,9 @@ export function ChatScreen({ initialPairingUrl }: ChatScreenProps = {}) {
         return response.thread.state;
       } catch (caught) {
         syncPairedSessionState();
-        if (setOfflineOnError && chatStore$.activeThreadId.peek() === threadId) {
-          setConnection("offline", errorMessage(caught));
-        }
+        setThreadSnapshotErrors((current) =>
+          updateThreadSnapshotError(current, threadId, errorMessage(caught)),
+        );
         return undefined;
       } finally {
         setThreadMessagesLoading(threadId, false);
@@ -821,7 +831,7 @@ export function ChatScreen({ initialPairingUrl }: ChatScreenProps = {}) {
         return;
       }
       streamCursorReseedRef.current.add(threadId);
-      void syncThreadSnapshot(threadId, { setOfflineOnError: false }).finally(() => {
+      void syncThreadSnapshot(threadId).finally(() => {
         streamCursorReseedRef.current.delete(threadId);
       });
     },
@@ -912,7 +922,7 @@ export function ChatScreen({ initialPairingUrl }: ChatScreenProps = {}) {
           response.threads.some((thread) => thread.id === currentActiveThreadId);
         const missingActiveThreadState =
           currentActiveThreadId && !hasCurrentActiveThread
-            ? await syncThreadSnapshot(currentActiveThreadId, { setOfflineOnError: false })
+            ? await syncThreadSnapshot(currentActiveThreadId)
             : undefined;
         if (chatStore$.activeThreadId.peek() !== currentActiveThreadId) {
           return;
@@ -992,10 +1002,11 @@ export function ChatScreen({ initialPairingUrl }: ChatScreenProps = {}) {
         clearThreadStatusPoll();
         return;
       }
-      setConnection("offline", fallbackError);
+      await keepConnectionIfSessionIsValid(fallbackError);
     },
     [
       clearThreadStatusPoll,
+      keepConnectionIfSessionIsValid,
       queryClient,
       scheduleThreadStatusPoll,
       syncPairedSessionState,
@@ -1006,14 +1017,17 @@ export function ChatScreen({ initialPairingUrl }: ChatScreenProps = {}) {
   const recoverThreadAfterReplayGap = useCallback(
     async (threadId: string) => {
       setConnection("checking");
-      await recoverThreadEventReplayGap({
+      const result = await recoverThreadEventReplayGap({
         fetchSnapshotAndReseed: () => syncThreadSnapshot(threadId),
         isActiveThread: () => chatStore$.activeThreadId.peek() === threadId,
         reconnect: () => requestThreadStreamReconnect(threadId),
         resetCursor: () => threadStreamCursor.reset(threadId),
       });
+      if (result === "failed") {
+        await keepConnectionIfSessionIsValid("Unable to reload this conversation snapshot.");
+      }
     },
-    [syncThreadSnapshot, threadStreamCursor],
+    [keepConnectionIfSessionIsValid, syncThreadSnapshot, threadStreamCursor],
   );
 
   const recoverPromptRunAfterEarlyStreamLoss = useCallback(
@@ -1196,7 +1210,7 @@ export function ChatScreen({ initialPairingUrl }: ChatScreenProps = {}) {
           }
           activeStreamRef.current?.close();
           activeStreamRef.current = undefined;
-          void syncThreadSnapshot(threadId, { setOfflineOnError: false });
+          void syncThreadSnapshot(threadId);
         },
         onClose() {
           if (streamGeneration !== streamGenerationRef.current) {
@@ -2754,6 +2768,25 @@ export function ChatScreen({ initialPairingUrl }: ChatScreenProps = {}) {
             onRefresh={refresh}
             onScanConnect={openScanner}
           />
+          {activeThreadId && activeThreadSnapshotError ? (
+            <View accessibilityRole="alert" style={styles.concurrentTurnBanner}>
+              <ThemedText type="smallBold" style={styles.concurrentTurnTitle}>
+                Conversation snapshot unavailable
+              </ThemedText>
+              <ThemedText type="small" themeColor="textSecondary">
+                {activeThreadSnapshotError}
+              </ThemedText>
+              <Pressable
+                accessibilityLabel="Retry loading this conversation"
+                accessibilityRole="button"
+                disabled={isLoadingSelectedThreadMessages}
+                onPress={() => void syncThreadSnapshot(activeThreadId)}
+                style={({ pressed }) => [styles.snapshotRetryButton, pressed && styles.pressed]}
+              >
+                <ThemedText type="smallBold">Retry</ThemedText>
+              </Pressable>
+            </View>
+          ) : null}
           {activeThreadId && liveSyncNotice ? (
             <View accessibilityRole="alert" style={styles.concurrentTurnBanner}>
               <ThemedText type="smallBold" style={styles.concurrentTurnTitle}>
@@ -3493,6 +3526,15 @@ const styles = StyleSheet.create({
   },
   concurrentTurnTitle: {
     color: "#E7B665",
+  },
+  snapshotRetryButton: {
+    alignSelf: "flex-start",
+    backgroundColor: "rgba(255, 255, 255, 0.08)",
+    borderColor: "rgba(231, 182, 101, 0.32)",
+    borderRadius: 13,
+    borderWidth: 1,
+    paddingHorizontal: Spacing.two,
+    paddingVertical: Spacing.one,
   },
   scannerScreen: {
     backgroundColor: Colors.dark.background,
