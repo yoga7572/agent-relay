@@ -15,7 +15,7 @@ import { CodexAppServerClient } from "../src/app-server.js";
 import { relayDebugLog } from "../src/debug-log.js";
 
 type JsonRpcRequest = {
-  id: number;
+  id?: number;
   method: string;
 };
 
@@ -47,6 +47,12 @@ describe("CodexAppServerClient shared socket mode", () => {
     try {
       await client.initialize();
       expect(server.connections).toHaveLength(1);
+      await vi.waitFor(() =>
+        expect(server.requests.slice(0, 2).map((request) => request.method)).toEqual([
+          "initialize",
+          "initialized",
+        ]),
+      );
       expect(startSharedServer).not.toHaveBeenCalled();
       expect(relayDebugLog).toHaveBeenCalledWith("app_server.shared_socket.connected", {
         ownership: "attached",
@@ -67,6 +73,11 @@ describe("CodexAppServerClient shared socket mode", () => {
       );
       await expect(client.listModels()).resolves.toEqual([]);
       expect(server.requests.filter((request) => request.method === "initialize")).toHaveLength(2);
+      await vi.waitFor(() =>
+        expect(server.requests.filter((request) => request.method === "initialized")).toHaveLength(
+          2,
+        ),
+      );
       expect(startSharedServer).not.toHaveBeenCalled();
       expect(relayDebugLog).toHaveBeenCalledWith(
         "app_server.shared_socket.disconnected",
@@ -309,6 +320,9 @@ async function startSharedSocketServer(socketPath: string): Promise<SharedSocket
     socket.on("message", (data) => {
       const request = JSON.parse(String(data)) as JsonRpcRequest;
       requests.push(request);
+      if (request.id === undefined) {
+        return;
+      }
       socket.send(
         JSON.stringify({
           id: request.id,

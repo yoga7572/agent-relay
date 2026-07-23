@@ -239,7 +239,7 @@ export type AppServerThreadResumeParams = {
   cwd?: string | null;
   excludeTurns?: boolean;
   model?: string | null;
-  persistExtendedHistory: boolean;
+  persistExtendedHistory?: boolean;
   sandbox?: string | null;
   serviceTier?: string | null;
   threadId: string;
@@ -443,6 +443,10 @@ export class CodexAppServerClient {
     return response.thread;
   }
 
+  async unsubscribeThread(threadId: string) {
+    await this.request("thread/unsubscribe", { threadId });
+  }
+
   async forkThread(params: AppServerThreadForkParams) {
     const response = await this.request<{ thread: AppServerThread }>("thread/fork", params);
     return response.thread;
@@ -609,6 +613,7 @@ export class CodexAppServerClient {
         experimentalApi: true,
       },
     });
+    await this.writeJson({ method: "initialized" });
     this.setConnected(true);
   }
 

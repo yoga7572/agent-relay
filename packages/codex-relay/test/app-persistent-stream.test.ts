@@ -33,7 +33,21 @@ describe("persistent app-server stream", () => {
         requestHandlers.add(handler);
         return () => requestHandlers.delete(handler);
       },
-      readThread: vi.fn<() => Promise<unknown>>(async () => {
+      readThread: vi.fn<() => Promise<unknown>>(async () => ({
+        id: "shared-thread",
+        createdAt: now,
+        cwd: workspacePath,
+        modelProvider: "proxy",
+        name: "Shared thread",
+        preview: "Shared thread",
+        source: "app",
+        status: { type: "active" },
+        turns: [],
+        updatedAt: now,
+      })),
+      resumeThread: vi.fn<
+        (params: { excludeTurns?: boolean; threadId: string }) => Promise<unknown>
+      >(async (params) => {
         if (!scheduled) {
           scheduled = true;
           setTimeout(() => {
@@ -61,7 +75,7 @@ describe("persistent app-server stream", () => {
           }, 20);
         }
         return {
-          id: "shared-thread",
+          id: params.threadId,
           createdAt: now,
           cwd: workspacePath,
           modelProvider: "proxy",
@@ -82,7 +96,7 @@ describe("persistent app-server stream", () => {
       workspacePath,
     });
 
-    expect(notificationHandlers).toHaveLength(1);
+    expect(notificationHandlers).toHaveLength(2);
     expect(requestHandlers).toHaveLength(1);
     const request = () =>
       app.request("/v1/threads/shared-thread/runs/stream", {
@@ -95,6 +109,11 @@ describe("persistent app-server stream", () => {
 
     expect(left.status).toBe(200);
     expect(right.status).toBe(200);
+    expect(appServer.resumeThread).toHaveBeenCalledTimes(1);
+    expect(appServer.resumeThread).toHaveBeenCalledWith({
+      excludeTurns: true,
+      threadId: "shared-thread",
+    });
     expect(leftBody.match(/"type":"thread\.message\.delta"/g)).toHaveLength(1);
     expect(rightBody.match(/"type":"thread\.message\.delta"/g)).toHaveLength(1);
     expect(leftBody).toMatch(/id: \d+/);
@@ -164,6 +183,52 @@ describe("persistent app-server stream", () => {
     expect(response.status).toBe(200);
     expect(body).toContain('"code":"event_replay_gap"');
     expect(body).toContain("retained events start at 3");
+  });
+
+  it("reports a clear error when the Relay connection cannot subscribe to a Desktop thread", async () => {
+    const workspacePath = await mkdtemp(join(tmpdir(), "agent-relay-subscription-error-"));
+    temporaryDirectories.push(workspacePath);
+    const store = await createRelayStateStore(join(workspacePath, "relay-state.db"));
+    const appServer = {
+      onNotification: () => () => undefined,
+      onRequest: () => () => undefined,
+      readThread: vi.fn<() => Promise<unknown>>(async () => ({
+        id: "desktop-thread",
+        createdAt: Date.now() / 1_000,
+        cwd: workspacePath,
+        modelProvider: "proxy",
+        name: "Desktop thread",
+        preview: "Desktop thread",
+        source: "app",
+        status: { type: "active" },
+        turns: [],
+        updatedAt: Date.now() / 1_000,
+      })),
+      resumeThread: vi.fn<() => Promise<never>>(async () => {
+        throw new Error("subscription rejected");
+      }),
+    };
+    const app = createApp({
+      appServer: appServer as never,
+      relayStateStore: store,
+      runtimeId: "runtime-shared",
+      syncRuntimeMode: "shared_live",
+      workspacePath,
+    });
+
+    const response = await app.request("/v1/threads/desktop-thread/runs/stream", {
+      body: JSON.stringify({}),
+      headers: { "content-type": "application/json" },
+      method: "POST",
+    });
+
+    expect(response.status).toBe(502);
+    expect(await response.json()).toMatchObject({
+      error: {
+        code: "desktop_sync_subscription_failed",
+        message: expect.stringContaining("subscription rejected"),
+      },
+    });
   });
 });
 

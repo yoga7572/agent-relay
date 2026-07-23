@@ -157,6 +157,7 @@ import {
   type AppServerTurnStartParams,
   type AppServerUserInput,
 } from "./app-server.js";
+import { AppServerThreadSubscriptionManager } from "./app-server-thread-subscriptions.js";
 import {
   classifyStreamEvent,
   createCodexClient,
@@ -449,6 +450,20 @@ export function createApp(options: AppOptions = {}) {
   );
   const relayRuntimeId = options.runtimeId ?? `relay-private-${randomUUID()}`;
   const relaySyncRuntimeMode = options.syncRuntimeMode ?? "relay_private";
+  const appServerThreadSubscriptions =
+    relaySyncRuntimeMode === "shared_live" &&
+    appServer &&
+    typeof appServer.resumeThread === "function"
+      ? new AppServerThreadSubscriptionManager({
+          appServer,
+          onError(error, threadId) {
+            relayDebugLog("app_server.thread_subscription_failed", {
+              error: errorMessage(error),
+              threadId,
+            });
+          },
+        })
+      : undefined;
   const threads = new Map<string, ThreadMetadata>();
   const messagesByThreadId = new Map<string, ChatMessage[]>();
   const liveThreads = new Map<string, ReturnType<CodexClient["startThread"]>>();
@@ -3755,6 +3770,16 @@ export function createApp(options: AppOptions = {}) {
 
   app.get("/v1/threads/:threadId", async (c) => {
     const threadId = c.req.param("threadId");
+    if (!parsePrefixedThreadId(threadId) && appServerThreadSubscriptions) {
+      try {
+        await appServerThreadSubscriptions.prewarm(threadId);
+      } catch (error) {
+        relayDebugLog("thread.detail.subscription_failed", {
+          error: errorMessage(error),
+          threadId,
+        });
+      }
+    }
     const streamCursor = options.relayStateStore
       ? { runtimeId: options.runtimeId, snapshotSeq: await options.relayStateStore.latestSeq() }
       : {};
@@ -5509,6 +5534,27 @@ export function createApp(options: AppOptions = {}) {
         },
       });
     }
+    if (appServerThreadSubscriptions) {
+      try {
+        await appServerThreadSubscriptions.prewarm(threadId);
+      } catch (error) {
+        relayDebugLog("thread.stream.subscription_failed", {
+          error: errorMessage(error),
+          phase: "prewarm",
+          threadId,
+        });
+        return secureJson(
+          c,
+          options.pairing,
+          secureSessionsByTokenHash,
+          apiError(
+            "desktop_sync_subscription_failed",
+            `Unable to subscribe Agent Relay to this Codex Desktop task: ${errorMessage(error)}`,
+          ),
+          502,
+        );
+      }
+    }
     let knownThread = await ensureKnownThread({
       appServer,
       threadId,
@@ -5619,6 +5665,28 @@ export function createApp(options: AppOptions = {}) {
       c.req.header("authorization"),
       options.pairing,
     );
+    let releaseAppServerSubscription = (): void => undefined;
+    if (appServerThreadSubscriptions) {
+      try {
+        const subscription = await appServerThreadSubscriptions.acquire(threadId);
+        releaseAppServerSubscription = subscription.release;
+      } catch (error) {
+        relayDebugLog("thread.stream.subscription_failed", {
+          error: errorMessage(error),
+          threadId,
+        });
+        return secureJson(
+          c,
+          options.pairing,
+          secureSessionsByTokenHash,
+          apiError(
+            "desktop_sync_subscription_failed",
+            `Unable to subscribe Agent Relay to this Codex Desktop task: ${errorMessage(error)}`,
+          ),
+          502,
+        );
+      }
+    }
     let streamController: ReadableStreamDefaultController<Uint8Array> | undefined;
     let closeProjectedClient = (): void => undefined;
     let streamSettled = false;
@@ -5719,6 +5787,7 @@ export function createApp(options: AppOptions = {}) {
               })
               .finally(() => {
                 streamSettled = true;
+                releaseAppServerSubscription();
                 relayDebugLog("thread.stream.finished", { mode: "projected-attach", threadId });
                 activeStreamControllers.delete(controller);
                 stopPreviewMonitor();
@@ -5770,6 +5839,7 @@ export function createApp(options: AppOptions = {}) {
             })
             .finally(() => {
               streamSettled = true;
+              releaseAppServerSubscription();
               relayDebugLog("thread.stream.finished", { mode: "projected-run", threadId });
               activeStreamControllers.delete(controller);
               stopPreviewMonitor();
@@ -5789,6 +5859,7 @@ export function createApp(options: AppOptions = {}) {
             threads,
           }).finally(() => {
             streamSettled = true;
+            releaseAppServerSubscription();
             relayDebugLog("thread.stream.finished", { mode: "attach", threadId });
             activeStreamControllers.delete(controller);
             stopPreviewMonitor();
@@ -5807,6 +5878,7 @@ export function createApp(options: AppOptions = {}) {
           });
           closeSseController(controller);
           streamSettled = true;
+          releaseAppServerSubscription();
           relayDebugLog("thread.stream.finished", { mode: "unsupported", threadId });
           activeStreamControllers.delete(controller);
           stopPreviewMonitor();
@@ -5835,6 +5907,7 @@ export function createApp(options: AppOptions = {}) {
           threads,
         }).finally(() => {
           streamSettled = true;
+          releaseAppServerSubscription();
           relayDebugLog("thread.stream.finished", { mode: "run", threadId });
           activeStreamControllers.delete(controller);
           stopPreviewMonitor();
@@ -5842,6 +5915,7 @@ export function createApp(options: AppOptions = {}) {
       },
       cancel(reason) {
         closeProjectedClient();
+        releaseAppServerSubscription();
         if (streamController) {
           activeStreamControllers.delete(streamController);
         }

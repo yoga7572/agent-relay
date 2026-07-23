@@ -39,6 +39,7 @@ const SENT_REQUEST_METHODS = [
   "thread/read",
   "thread/resume",
   "thread/start",
+  "thread/unsubscribe",
   "thread/unarchive",
   "turn/interrupt",
   "turn/start",
