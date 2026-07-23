@@ -110,6 +110,8 @@ describe("persistent app-server stream", () => {
 
     expect(left.status).toBe(200);
     expect(right.status).toBe(200);
+    expect(left.headers.get("cache-control")).toBe("no-cache, no-transform");
+    expect(left.headers.get("x-accel-buffering")).toBe("no");
     expect(appServer.resumeThread).toHaveBeenCalledTimes(1);
     expect(appServer.resumeThread).toHaveBeenCalledWith({
       excludeTurns: true,
@@ -567,6 +569,18 @@ describe("persistent app-server stream", () => {
     const notificationHandlers = new Set<(notification: never) => void>();
     const requestHandlers = new Set<(request: never) => void>();
     const now = Date.now() / 1_000;
+    const appThread = (threadId: string) => ({
+      id: threadId,
+      createdAt: now,
+      cwd: workspacePath,
+      modelProvider: "proxy",
+      name: `Thread ${threadId}`,
+      preview: `Thread ${threadId}`,
+      source: "app",
+      status: { type: "active" },
+      turns: [],
+      updatedAt: now,
+    });
     const appServer = {
       onNotification(handler: (notification: never) => void) {
         notificationHandlers.add(handler);
@@ -576,30 +590,12 @@ describe("persistent app-server stream", () => {
         requestHandlers.add(handler);
         return () => requestHandlers.delete(handler);
       },
-      readThread: vi.fn<() => Promise<unknown>>(async () => ({
-        id: "shared-thread",
-        createdAt: now,
-        cwd: workspacePath,
-        modelProvider: "proxy",
-        name: "Shared thread",
-        preview: "Shared thread",
-        source: "app",
-        status: { type: "active" },
-        turns: [],
-        updatedAt: now,
-      })),
-      resumeThread: vi.fn<() => Promise<unknown>>(async () => ({
-        id: "shared-thread",
-        createdAt: now,
-        cwd: workspacePath,
-        modelProvider: "proxy",
-        name: "Shared thread",
-        preview: "Shared thread",
-        source: "app",
-        status: { type: "active" },
-        turns: [],
-        updatedAt: now,
-      })),
+      readThread: vi.fn<(threadId: string) => Promise<unknown>>(async (threadId) =>
+        appThread(threadId),
+      ),
+      resumeThread: vi.fn<
+        (params: { excludeTurns?: boolean; threadId: string }) => Promise<unknown>
+      >(async ({ threadId }) => appThread(threadId)),
     };
     const app = createApp({
       appServer: appServer as never,
@@ -614,8 +610,8 @@ describe("persistent app-server stream", () => {
       syncRuntimeMode: "shared_live",
       workspacePath,
     });
-    const request = (token: string) =>
-      app.request("/v1/threads/shared-thread/runs/stream", {
+    const request = (token: string, threadId = "shared-thread") =>
+      app.request(`/v1/threads/${threadId}/runs/stream`, {
         body: JSON.stringify({ afterSeq: 0 }),
         headers: {
           authorization: `Bearer ${token}`,
@@ -642,6 +638,15 @@ describe("persistent app-server stream", () => {
     const activeB = await request("token-b");
     expect(activeB.status).toBe(200);
 
+    const activeAClosed = activeA.text();
+    const otherTaskA = await request("token-a2", "other-thread");
+    expect(otherTaskA.status).toBe(200);
+    await expect(withTimeout(activeAClosed)).resolves.toEqual(expect.any(String));
+    const otherTaskAClosed = otherTaskA.text();
+    const replacementA = await request("token-a2");
+    expect(replacementA.status).toBe(200);
+    await expect(withTimeout(otherTaskAClosed)).resolves.toEqual(expect.any(String));
+
     emit(notificationHandlers, {
       method: "turn/started",
       params: { threadId: "shared-thread", turnId: "turn-shared" },
@@ -663,11 +668,14 @@ describe("persistent app-server stream", () => {
         turnId: "turn-shared",
       },
     });
-    const [bodyA, bodyB] = await Promise.all([activeA.text(), activeB.text()]);
+    const [bodyA, bodyB] = await Promise.all([replacementA.text(), activeB.text()]);
 
     expect(bodyA).toContain("shared live output");
     expect(bodyB).toContain("shared live output");
-    expect(appServer.resumeThread).toHaveBeenCalledTimes(1);
+    expect(appServer.resumeThread).toHaveBeenCalledWith({
+      excludeTurns: true,
+      threadId: "other-thread",
+    });
   });
 
   it("reports a clear error when the Relay connection cannot subscribe to a Desktop thread", async () => {

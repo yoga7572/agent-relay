@@ -295,6 +295,7 @@ import {
   isClosedStreamControllerError,
   sendSse,
   sendTerminalOutputSse,
+  startSseHeartbeat,
   threadIdFromStreamEvent,
   type SecureSessionHandle,
 } from "./sse.js";
@@ -5874,9 +5875,10 @@ export function createApp(options: AppOptions = {}) {
     const authenticatedClientId = options.pairing
       ? await authenticatedClientIdForRequest(c)
       : undefined;
-    const passiveStreamKey = authenticatedClientId
-      ? `${authenticatedClientId}\u0000${threadId}`
-      : undefined;
+    // Direct fetch on iOS cannot reliably cancel an SSE request. A paired
+    // client only displays one task, so its next passive attachment owns the
+    // single subscription even when it switches to a different task.
+    const passiveStreamKey = authenticatedClientId;
     let releaseAppServerSubscription = (): void => undefined;
     if (appServerThreadSubscriptions) {
       try {
@@ -5907,6 +5909,7 @@ export function createApp(options: AppOptions = {}) {
     const streamToken = {};
     let clientClosed = false;
     let streamSettled = false;
+    let stopHeartbeat: (() => void) | undefined;
     let stopPreviewMonitor = (): void => undefined;
     const closeClientStream = (reason?: unknown) => {
       if (clientClosed) {
@@ -5914,6 +5917,10 @@ export function createApp(options: AppOptions = {}) {
       }
       clientClosed = true;
       streamSettled = true;
+      if (stopHeartbeat) {
+        stopHeartbeat();
+        stopHeartbeat = undefined;
+      }
       if (
         passiveStreamKey &&
         passiveThreadStreamsByClient.get(passiveStreamKey)?.token === streamToken
@@ -5940,6 +5947,11 @@ export function createApp(options: AppOptions = {}) {
         relayDebugLog("thread.stream.started", {
           mode: !runOptions.prompt && appServer ? "attach" : "run",
           threadId,
+        });
+        stopHeartbeat = startSseHeartbeat(controller, encoder, () => {
+          if (!clientClosed) {
+            closeClientStream("heartbeat-enqueue-failed");
+          }
         });
         const startPreviewMonitor = () => {
           stopPreviewMonitor = startWebPreviewTargetMonitor({
@@ -6263,9 +6275,10 @@ export function createApp(options: AppOptions = {}) {
 
     return new Response(stream, {
       headers: {
-        "cache-control": "no-cache",
+        "cache-control": "no-cache, no-transform",
         connection: "keep-alive",
         "content-type": "text/event-stream; charset=utf-8",
+        "x-accel-buffering": "no",
       },
     });
   });

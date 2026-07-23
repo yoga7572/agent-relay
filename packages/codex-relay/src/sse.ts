@@ -8,6 +8,22 @@ import {
 } from "./api-schema.js";
 import { relayDebugLog } from "./debug-log.js";
 import { encryptForMobile, type SecureSession } from "./secure-transport.js";
+
+export const sseHeartbeatIntervalMs = 15_000;
+
+export function startSseHeartbeat(
+  controller: ReadableStreamDefaultController<Uint8Array>,
+  encoder: TextEncoder,
+  onClosed?: () => void,
+) {
+  const heartbeat = setInterval(() => {
+    if (!enqueueSseChunk(controller, encoder.encode(": keep-alive\n\n"))) {
+      onClosed?.();
+    }
+  }, sseHeartbeatIntervalMs);
+  return () => clearInterval(heartbeat);
+}
+
 export function sendSse(
   controller: ReadableStreamDefaultController<Uint8Array>,
   encoder: TextEncoder,
