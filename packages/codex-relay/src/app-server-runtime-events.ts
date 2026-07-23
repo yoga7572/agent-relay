@@ -551,18 +551,17 @@ function projectThreadItem(
     if (localUserMessage?.canonicalItemId === item.id) {
       return [];
     }
-    if (
-      localUserMessage &&
-      replaceDuplicateInitialUserMessage(
-        state.messagesByThreadId,
-        threadId,
-        turnId,
-        item,
-        localUserMessage.id,
-        localUserMessage.content,
-      )
-    ) {
-      localUserMessage.canonicalItemId = item.id;
+    const replacedLocalMessage = replacePendingLocalUserMessage(
+      state,
+      threadId,
+      turnId,
+      item,
+      localUserMessage,
+    );
+    if (replacedLocalMessage) {
+      if (localUserMessage) {
+        localUserMessage.canonicalItemId = item.id;
+      }
       return [];
     }
   }
@@ -667,6 +666,33 @@ function projectThreadItem(
       { itemId: message.id, threadId, turnId },
     ),
   ];
+}
+
+function replacePendingLocalUserMessage(
+  state: AppServerRuntimeEventProjectionState,
+  threadId: string,
+  turnId: string | undefined,
+  item: AppServerThreadItem,
+  registered: RegisteredLocalUserMessage | undefined,
+) {
+  const candidates = registered
+    ? [registered]
+    : [...(state.messagesByThreadId.get(threadId) ?? [])]
+        .reverse()
+        .filter((message) => message.role === "user" && !message.turnId)
+        .map((message) => ({ content: message.content, id: message.id }));
+  return candidates.some((candidate) =>
+    Boolean(
+      replaceDuplicateInitialUserMessage(
+        state.messagesByThreadId,
+        threadId,
+        turnId,
+        item,
+        candidate.id,
+        candidate.content,
+      ),
+    ),
+  );
 }
 
 function projectReasoningPartAdded(

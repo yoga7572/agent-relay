@@ -665,6 +665,41 @@ describe("app-server runtime event projection", () => {
     ]);
   });
 
+  it("recovers user-message dedupe when the local registration was lost", () => {
+    const { mapper, state } = createFixture(["thread-user-fallback"]);
+    appendMessageWithId(state.messagesByThreadId, "thread-user-fallback", "user-local-fallback", {
+      role: "user",
+      content: "Continue on the phone",
+    });
+    mapper.projectNotification({
+      method: "turn/started",
+      params: { threadId: "thread-user-fallback", turnId: "turn-user-fallback" },
+    });
+
+    const completed = mapper.projectNotification({
+      method: "item/completed",
+      params: {
+        item: {
+          id: "canonical-user-fallback",
+          type: "userMessage",
+          content: [{ type: "text", text: "Continue on the phone", text_elements: [] }],
+        },
+        threadId: "thread-user-fallback",
+        turnId: "turn-user-fallback",
+      },
+    });
+
+    expect(completed).toEqual([]);
+    expect(state.messagesByThreadId.get("thread-user-fallback")).toEqual([
+      expect.objectContaining({
+        id: "canonical-user-fallback",
+        content: "Continue on the phone",
+        details: expect.objectContaining({ replacesMessageId: "user-local-fallback" }),
+        turnId: "turn-user-fallback",
+      }),
+    ]);
+  });
+
   it("routes approvals for every thread and rejects only unsupported relay-private methods", async () => {
     const { mapper, rejectRequest, state } = createFixture(["thread-a", "thread-b"], {
       rejectUnsupportedRequests: true,
