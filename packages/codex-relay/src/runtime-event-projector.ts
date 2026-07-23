@@ -52,11 +52,13 @@ type ProjectedRuntimeEvents = RuntimeEventDraft | readonly RuntimeEventDraft[] |
 
 export type RuntimeEventProjectorOptions = {
   appServer?: AppServerRuntimeEventSource;
+  invalidateProjection?: (threadId: string, error: unknown) => MaybePromise<void>;
   onError?: (error: unknown) => void;
   projectNotification?: (
     notification: AppServerNotification,
   ) => MaybePromise<ProjectedRuntimeEvents>;
   projectRequest?: (request: AppServerRequest) => MaybePromise<ProjectedRuntimeEvents>;
+  reseedProjection?: (threadId: string) => MaybePromise<void>;
   store: RuntimeEventProjectorStore;
 };
 
@@ -91,6 +93,7 @@ type Subscriber = {
  */
 export class RuntimeEventProjector {
   private disposed = false;
+  private readonly invalidThreadIds = new Set<string>();
   private notificationCleanup?: () => void;
   private operationTail: Promise<void> = Promise.resolve();
   private readonly options: RuntimeEventProjectorOptions;
@@ -119,19 +122,30 @@ export class RuntimeEventProjector {
 
     if (this.options.projectNotification) {
       this.notificationCleanup = this.options.appServer.onNotification((notification) => {
-        this.enqueueProjection(() => this.options.projectNotification?.(notification));
+        this.enqueueProjection(projectionThreadId(notification.params), () =>
+          this.options.projectNotification?.(notification),
+        );
       });
     }
     if (this.options.projectRequest) {
       this.requestCleanup = this.options.appServer.onRequest((request) => {
-        this.enqueueProjection(() => this.options.projectRequest?.(request));
+        this.enqueueProjection(projectionThreadId(request.params), () =>
+          this.options.projectRequest?.(request),
+        );
       });
     }
   }
 
   async publish(draft: RuntimeEventDraft): Promise<CanonicalRuntimeEvent> {
     this.assertActive();
-    return this.enqueueOperation(() => this.persistAndFanOut(draft));
+    return this.enqueueOperation(async () => {
+      try {
+        return await this.persistAndFanOut(draft);
+      } catch (error) {
+        await this.invalidateProjection(draft.threadId, error);
+        throw error;
+      }
+    });
   }
 
   /**
@@ -156,23 +170,43 @@ export class RuntimeEventProjector {
       threadId: options.threadId,
     };
 
-    const barrierSeq = await this.enqueueOperation(async () => {
-      const replayWindow = await this.options.store.eventReplayWindow();
-      const requestedAfterSeq = options.afterSeq;
-      if (requestedAfterSeq !== undefined && replayCursorHasGap(requestedAfterSeq, replayWindow)) {
-        throw new RuntimeEventReplayGapError(requestedAfterSeq, replayWindow);
+    let barrierSeq: number;
+    try {
+      barrierSeq = await this.enqueueOperation(async () => {
+        await this.ensureProjectionReady(options.threadId);
+        const replayWindow = await this.options.store.eventReplayWindow();
+        const requestedAfterSeq = options.afterSeq;
+        if (
+          requestedAfterSeq !== undefined &&
+          replayCursorHasGap(requestedAfterSeq, replayWindow)
+        ) {
+          throw new RuntimeEventReplayGapError(requestedAfterSeq, replayWindow);
+        }
+        this.addSubscriber(subscriber);
+        return replayWindow.latestSeq;
+      });
+    } catch (error) {
+      if (!isRuntimeEventReplayGapError(error)) {
+        await this.enqueueOperation(() => this.invalidateProjection(options.threadId, error));
       }
-      this.addSubscriber(subscriber);
-      return replayWindow.latestSeq;
-    });
+      throw error;
+    }
     const afterSeq = options.afterSeq ?? barrierSeq;
 
+    let replay: CanonicalRuntimeEvent[];
     try {
-      const replay = await this.options.store.listEventsAfter(afterSeq, {
+      replay = await this.options.store.listEventsAfter(afterSeq, {
         runtimeId: options.runtimeId,
         threadId: options.threadId,
         throughSeq: barrierSeq,
       });
+    } catch (error) {
+      this.closeSubscriber(subscriber);
+      await this.enqueueOperation(() => this.invalidateProjection(options.threadId, error));
+      throw error;
+    }
+
+    try {
       const replayDeliveries = this.finishReplay(subscriber, replay, afterSeq, barrierSeq);
       await Promise.all(replayDeliveries);
     } catch (error) {
@@ -217,17 +251,58 @@ export class RuntimeEventProjector {
     this.subscribersByThreadId.clear();
   }
 
-  private enqueueProjection(project: () => MaybePromise<ProjectedRuntimeEvents>) {
+  private enqueueProjection(
+    threadId: string | undefined,
+    project: () => MaybePromise<ProjectedRuntimeEvents>,
+  ) {
     if (this.disposed) {
       return;
     }
     void this.enqueueOperation(async () => {
-      const projected = await project();
-      const drafts = projected ? (Array.isArray(projected) ? projected : [projected]) : [];
-      for (const draft of drafts) {
-        await this.persistAndFanOut(draft);
+      try {
+        await this.ensureProjectionReady(threadId);
+        const projected = await project();
+        const drafts = projected ? (Array.isArray(projected) ? projected : [projected]) : [];
+        for (const draft of drafts) {
+          await this.persistAndFanOut(draft);
+        }
+      } catch (error) {
+        await this.invalidateProjection(threadId, error);
+        throw error;
       }
     }).catch((error: unknown) => this.options.onError?.(error));
+  }
+
+  private async ensureProjectionReady(threadId: string | undefined) {
+    if (!threadId || !this.invalidThreadIds.has(threadId)) {
+      return;
+    }
+    if (!this.options.reseedProjection) {
+      throw new Error(`Runtime event projection for thread ${threadId} requires a reseed.`);
+    }
+    await this.options.reseedProjection(threadId);
+    this.invalidThreadIds.delete(threadId);
+  }
+
+  private async invalidateProjection(threadId: string | undefined, error: unknown) {
+    if (!threadId) {
+      return;
+    }
+    this.invalidThreadIds.add(threadId);
+    const subscribers = [...(this.subscribersByThreadId.get(threadId) ?? [])];
+    for (const subscriber of subscribers) {
+      this.closeSubscriber(subscriber);
+      try {
+        subscriber.onError?.(error);
+      } catch (callbackError) {
+        try {
+          this.options.onError?.(callbackError);
+        } catch {
+          // A transport callback cannot be allowed to block mapper recovery.
+        }
+      }
+    }
+    await this.options.invalidateProjection?.(threadId, error);
   }
 
   private async persistAndFanOut(draft: RuntimeEventDraft) {
@@ -368,4 +443,13 @@ function assertSequence(value: number | undefined, name: string) {
   if (value !== undefined && (!Number.isSafeInteger(value) || value < 0)) {
     throw new Error(`${name} must be a non-negative safe integer.`);
   }
+}
+
+function projectionThreadId(params: unknown) {
+  if (!params || typeof params !== "object" || Array.isArray(params)) {
+    return undefined;
+  }
+  const record = params as Record<string, unknown>;
+  const threadId = record.threadId ?? record.conversationId;
+  return typeof threadId === "string" && threadId.trim() ? threadId : undefined;
 }

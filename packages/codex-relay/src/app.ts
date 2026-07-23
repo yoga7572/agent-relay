@@ -811,6 +811,9 @@ export function createApp(options: AppOptions = {}) {
   const runtimeEventProjector = options.relayStateStore
     ? new RuntimeEventProjector({
         appServer: appServer ?? undefined,
+        invalidateProjection: appServerEventMapper
+          ? (threadId) => appServerEventMapper.invalidateThread(threadId)
+          : undefined,
         onError(error) {
           relayDebugLog("runtime_event.project_failed", { error: errorMessage(error) });
         },
@@ -852,6 +855,9 @@ export function createApp(options: AppOptions = {}) {
               );
               return projected;
             }
+          : undefined,
+        reseedProjection: appServerEventMapper
+          ? (threadId) => appServerEventMapper.reseedThread(threadId)
           : undefined,
         store: options.relayStateStore,
       })

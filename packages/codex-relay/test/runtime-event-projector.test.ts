@@ -231,6 +231,126 @@ describe("RuntimeEventProjector", () => {
     );
     expect(onEvent).not.toHaveBeenCalled();
   });
+
+  it("invalidates failed mapper state and reseeds before the next notification", async () => {
+    const appServer = new FakeAppServerEventSource();
+    const store = new MemoryRuntimeEventStore();
+    store.appendError = new Error("database unavailable");
+    const reseedGate = deferred<void>();
+    const invalidated = deferred<void>();
+    const projectedDeltas: string[] = [];
+    let mappedContent = "seed:";
+    const subscriberError = vi.fn<(error: unknown) => void>();
+    const projector = new RuntimeEventProjector({
+      appServer,
+      invalidateProjection(threadId) {
+        expect(threadId).toBe("thread-1");
+        mappedContent = "invalid:";
+        store.appendError = undefined;
+        invalidated.resolve();
+      },
+      projectNotification(notification) {
+        const delta = String((notification.params as { delta?: unknown }).delta ?? "");
+        projectedDeltas.push(delta);
+        mappedContent += delta;
+        return {
+          ...draft("thread.message.delta", "thread-1"),
+          eventId: `delta:${delta}`,
+          payload: { content: mappedContent, type: "thread.message.delta" },
+        };
+      },
+      async reseedProjection(threadId) {
+        expect(threadId).toBe("thread-1");
+        await reseedGate.promise;
+        mappedContent = "snapshot:";
+      },
+      store,
+    });
+    await projector.subscribe({
+      afterSeq: 0,
+      onError: subscriberError,
+      onEvent: () => undefined,
+      threadId: "thread-1",
+    });
+    await projector.subscribe({
+      afterSeq: 0,
+      onError() {
+        throw new Error("transport callback failed");
+      },
+      onEvent: () => undefined,
+      threadId: "thread-1",
+    });
+
+    appServer.emitNotification({
+      method: "item/agentMessage/delta",
+      params: { delta: "lost", threadId: "thread-1" },
+    });
+    await invalidated.promise;
+    appServer.emitNotification({
+      method: "item/agentMessage/delta",
+      params: { delta: "next", threadId: "thread-1" },
+    });
+    await Promise.resolve();
+
+    expect(projectedDeltas).toEqual(["lost"]);
+    expect(subscriberError).toHaveBeenCalledWith(
+      expect.objectContaining({ message: "database unavailable" }),
+    );
+    reseedGate.resolve();
+    await projector.flush();
+
+    expect(projectedDeltas).toEqual(["lost", "next"]);
+    expect(store.events).toHaveLength(1);
+    expect(store.events[0]?.payload).toEqual({
+      content: "snapshot:next",
+      type: "thread.message.delta",
+    });
+  });
+
+  it("invalidates a replay-list race and reseeds before a replacement subscription", async () => {
+    const appServer = new FakeAppServerEventSource();
+    const store = new MemoryRuntimeEventStore();
+    store.listGate = deferred<void>();
+    store.listError = new Error("replay read failed");
+    const invalidateProjection = vi.fn<(threadId: string) => void>();
+    const reseedProjection = vi.fn<(threadId: string) => void>();
+    const projector = new RuntimeEventProjector({
+      appServer,
+      invalidateProjection,
+      projectNotification: (notification) => ({
+        ...draft(notification.method, "thread-1"),
+        eventId: "live-during-replay",
+      }),
+      reseedProjection,
+      store,
+    });
+
+    const firstSubscription = projector.subscribe({
+      afterSeq: 0,
+      onEvent: () => undefined,
+      threadId: "thread-1",
+    });
+    await store.listStarted.promise;
+    appServer.emitNotification({ method: "turn/started", params: { threadId: "thread-1" } });
+    store.listGate.resolve();
+
+    await expect(firstSubscription).rejects.toThrow("replay read failed");
+    await projector.flush();
+    expect(store.events.map((event) => event.eventId)).toEqual(["live-during-replay"]);
+    expect(invalidateProjection).toHaveBeenCalledWith(
+      "thread-1",
+      expect.objectContaining({ message: "replay read failed" }),
+    );
+
+    const replayed: string[] = [];
+    await projector.subscribe({
+      afterSeq: 0,
+      onEvent: (event) => void replayed.push(event.eventId),
+      threadId: "thread-1",
+    });
+    expect(reseedProjection).toHaveBeenCalledWith("thread-1");
+    expect(replayed).toEqual(["live-during-replay"]);
+  });
 });
 
 class FakeAppServerEventSource implements AppServerRuntimeEventSource {
@@ -270,6 +390,7 @@ class MemoryRuntimeEventStore implements RuntimeEventProjectorStore {
   readonly appendStarted = deferred<void>();
   readonly events: RuntimeEvent[] = [];
   latestSequence = 0;
+  listError?: Error;
   listGate?: ReturnType<typeof deferred<void>>;
   readonly listStarted = deferred<void>();
   onAppend?: (event: RuntimeEvent) => void;
@@ -310,6 +431,11 @@ class MemoryRuntimeEventStore implements RuntimeEventProjectorStore {
   async listEventsAfter(afterSeq: number, options: RuntimeEventListOptions = {}) {
     this.listStarted.resolve();
     await this.listGate?.promise;
+    if (this.listError) {
+      const error = this.listError;
+      this.listError = undefined;
+      throw error;
+    }
     return this.events.filter(
       (event) =>
         event.seq > afterSeq &&

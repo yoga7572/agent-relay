@@ -18,6 +18,8 @@ import {
   appServerThreadGoalFromParams,
   isAppServerTurnRunning,
   isApprovalServerRequest,
+  mapAppServerMessages,
+  mapAppServerThread,
   mapAppServerThreadGoal,
   mapAppServerThreadState,
   planContentFromRecord,
@@ -80,10 +82,11 @@ export type AppServerRuntimeEventProjectionState = {
   messagesByThreadId: Map<string, ChatMessage[]>;
   pendingApprovals: Map<string, PendingApproval>;
   rejectUnsupportedRequests: boolean;
-  rememberedSourceEventIds: Set<string>;
+  rememberedSourceEventIds: Map<string, string>;
   runtimeId: string;
   threads: Map<string, ThreadSummary>;
   trackingByThreadId: Map<string, ThreadProjectionTracking>;
+  invalidatedThreadIds: Set<string>;
 };
 
 export type CreateAppServerRuntimeEventProjectionStateOptions = {
@@ -109,24 +112,98 @@ export function createAppServerRuntimeEventProjectionState(
     messagesByThreadId: options.messagesByThreadId ?? new Map(),
     pendingApprovals: options.pendingApprovals ?? new Map(),
     rejectUnsupportedRequests: options.rejectUnsupportedRequests ?? false,
-    rememberedSourceEventIds: new Set(),
+    rememberedSourceEventIds: new Map(),
     runtimeId: options.runtimeId,
     threads: options.threads ?? new Map(),
     trackingByThreadId: new Map(),
+    invalidatedThreadIds: new Set(),
   };
 }
 
 export function createAppServerRuntimeEventMapper(state: AppServerRuntimeEventProjectionState) {
   return {
     state,
-    projectNotification: (notification: AppServerNotification) =>
-      projectAppServerNotification(state, notification),
-    projectRequest: (request: AppServerRequest) => projectAppServerRequest(state, request),
-    projectTurnSnapshot: (threadId: string, turn: AppServerTurn) =>
-      projectTurnSnapshot(state, threadId, turn),
+    invalidateThread: (threadId: string) => invalidateProjectionThread(state, threadId),
+    projectNotification: (notification: AppServerNotification) => {
+      assertProjectionThreadReady(state, eventThreadId(notification.params));
+      return projectAppServerNotification(state, notification);
+    },
+    projectRequest: (request: AppServerRequest) => {
+      assertProjectionThreadReady(state, eventThreadId(request.params));
+      return projectAppServerRequest(state, request);
+    },
+    projectTurnSnapshot: (threadId: string, turn: AppServerTurn) => {
+      assertProjectionThreadReady(state, threadId);
+      return projectTurnSnapshot(state, threadId, turn);
+    },
     registerLocalUserMessage: (threadId: string, message: { content: string; id: string }) =>
       registerLocalUserMessage(state, threadId, message),
+    reseedThread: (threadId: string) => reseedProjectionThread(state, threadId),
   };
+}
+
+export function invalidateProjectionThread(
+  state: AppServerRuntimeEventProjectionState,
+  threadId: string,
+) {
+  if (!threadId.trim()) {
+    return;
+  }
+  state.invalidatedThreadIds.add(threadId);
+  state.activeTurnIdsByThreadId.delete(threadId);
+  state.localUserMessagesByThreadId.delete(threadId);
+  state.trackingByThreadId.delete(threadId);
+  for (const [approvalId, approval] of state.pendingApprovals) {
+    if (approval.threadId === threadId) {
+      state.pendingApprovals.delete(approvalId);
+    }
+  }
+  for (const [eventId, rememberedThreadId] of state.rememberedSourceEventIds) {
+    if (rememberedThreadId === threadId) {
+      state.rememberedSourceEventIds.delete(eventId);
+    }
+  }
+}
+
+export async function reseedProjectionThread(
+  state: AppServerRuntimeEventProjectionState,
+  threadId: string,
+) {
+  if (!threadId.trim()) {
+    throw new Error("threadId must not be empty.");
+  }
+  const thread = await state.appServer.readThread(threadId, { includeTurns: true });
+  if (thread.id !== threadId) {
+    throw new Error(`App-server returned thread ${thread.id} while reseeding ${threadId}.`);
+  }
+
+  const previous = state.threads.get(threadId);
+  const messages = mapAppServerMessages(thread);
+  const runningTurn = [...(thread.turns ?? [])]
+    .reverse()
+    .find((turn) => isAppServerTurnRunning(turn));
+  const runningTurnId = runningTurn?.id;
+  const seededMessages = messages.map((message) =>
+    runningTurnId && message.turnId === runningTurnId && message.role !== "user"
+      ? { ...message, state: "streaming" as const }
+      : message,
+  );
+  state.messagesByThreadId.set(threadId, seededMessages);
+  state.threads.set(
+    threadId,
+    ThreadSummarySchema.parse({
+      ...previous,
+      ...mapAppServerThread(thread, seededMessages.length),
+      runtimeId: state.runtimeId,
+    }),
+  );
+  if (runningTurnId) {
+    state.activeTurnIdsByThreadId.set(threadId, runningTurnId);
+  } else {
+    state.activeTurnIdsByThreadId.delete(threadId);
+  }
+  state.trackingByThreadId.delete(threadId);
+  state.invalidatedThreadIds.delete(threadId);
 }
 
 export function registerLocalUserMessage(
@@ -171,7 +248,7 @@ export function projectAppServerNotification(
   });
   if (
     shouldRememberNotification(notification.method) &&
-    !rememberSourceEvent(state, sourceEventId)
+    !rememberSourceEvent(state, sourceEventId, threadId)
   ) {
     return [];
   }
@@ -267,7 +344,7 @@ export async function projectAppServerRequest(
     threadId: approval.threadId,
     turnId: approval.turnId,
   });
-  if (!rememberSourceEvent(state, sourceEventId)) {
+  if (!rememberSourceEvent(state, sourceEventId, approval.threadId)) {
     return [];
   }
 
@@ -1274,18 +1351,36 @@ function shouldRememberNotification(method: string) {
   );
 }
 
-function rememberSourceEvent(state: AppServerRuntimeEventProjectionState, eventId: string) {
+function rememberSourceEvent(
+  state: AppServerRuntimeEventProjectionState,
+  eventId: string,
+  threadId: string,
+) {
   if (state.rememberedSourceEventIds.has(eventId)) {
     return false;
   }
   if (state.rememberedSourceEventIds.size >= maxRememberedSourceEvents) {
-    const oldest = state.rememberedSourceEventIds.values().next().value;
+    const oldest = state.rememberedSourceEventIds.keys().next().value;
     if (oldest) {
       state.rememberedSourceEventIds.delete(oldest);
     }
   }
-  state.rememberedSourceEventIds.add(eventId);
+  state.rememberedSourceEventIds.set(eventId, threadId);
   return true;
+}
+
+function eventThreadId(params: unknown) {
+  const record = recordParams({ params });
+  return firstString(record, ["threadId", "conversationId"]);
+}
+
+function assertProjectionThreadReady(
+  state: AppServerRuntimeEventProjectionState,
+  threadId: string | undefined,
+) {
+  if (threadId && state.invalidatedThreadIds.has(threadId)) {
+    throw new Error(`App-server projection for thread ${threadId} requires a reseed.`);
+  }
 }
 
 function threadTracking(state: AppServerRuntimeEventProjectionState, threadId: string) {

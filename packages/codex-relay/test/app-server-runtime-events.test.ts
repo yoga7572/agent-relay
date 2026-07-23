@@ -5,7 +5,7 @@ import {
   ThreadSummarySchema,
   type StreamThreadRunEvent,
 } from "../src/api-schema.js";
-import type { AppServerNotification, AppServerTurn } from "../src/app-server.js";
+import type { AppServerNotification, AppServerThread, AppServerTurn } from "../src/app-server.js";
 import {
   createAppServerRuntimeEventMapper,
   createAppServerRuntimeEventProjectionState,
@@ -536,6 +536,60 @@ describe("app-server runtime event projection", () => {
     ).toEqual(["file-live"]);
   });
 
+  it("blocks an invalidated thread until an authoritative app-server reseed", async () => {
+    const threadId = "thread-reseed";
+    const turnId = "turn-reseed";
+    const snapshot: AppServerThread = {
+      createdAt: 1_753_142_400,
+      cwd: "/tmp/project",
+      id: threadId,
+      modelProvider: "proxy",
+      name: "Recovered thread",
+      preview: "Recovered",
+      source: "appServer",
+      status: { type: "active" },
+      turns: [
+        {
+          completedAt: null,
+          id: turnId,
+          items: [{ id: "assistant-1", text: "Hello", type: "agentMessage" }],
+          startedAt: 1_753_142_401,
+          status: { type: "inProgress" },
+        },
+      ],
+      updatedAt: 1_753_142_402,
+    };
+    const readThread = vi.fn<
+      (threadId: string, options: { includeTurns?: boolean }) => Promise<AppServerThread>
+    >(async () => snapshot);
+    const { mapper, state } = createFixture([threadId], { readThread });
+    const failedNotification: AppServerNotification = {
+      method: "item/agentMessage/delta",
+      params: { delta: "lost", itemId: "assistant-1", threadId, turnId },
+    };
+
+    expect(mapper.projectNotification(failedNotification).length).toBeGreaterThan(0);
+    expect(state.messagesByThreadId.get(threadId)?.[0]?.content).toBe("lost");
+    mapper.invalidateThread(threadId);
+
+    expect(() => mapper.projectNotification(failedNotification)).toThrow("requires a reseed");
+    await mapper.reseedThread(threadId);
+
+    expect(readThread).toHaveBeenCalledWith(threadId, { includeTurns: true });
+    expect(state.activeTurnIdsByThreadId.get(threadId)).toBe(turnId);
+    expect(state.messagesByThreadId.get(threadId)?.[0]).toEqual(
+      expect.objectContaining({ content: "Hello", state: "streaming" }),
+    );
+    const recovered = mapper.projectNotification({
+      method: "item/agentMessage/delta",
+      params: { delta: "!", itemId: "assistant-1", threadId, turnId },
+    });
+    expect(eventPayload(recovered.at(-1))).toEqual(
+      expect.objectContaining({ delta: "!", offset: 5, type: "thread.message.delta" }),
+    );
+    expect(state.messagesByThreadId.get(threadId)?.[0]?.content).toBe("Hello!");
+  });
+
   it("reuses the local user message when app-server echoes its canonical item", () => {
     const { mapper, state } = createFixture(["thread-user"]);
     appendMessageWithId(state.messagesByThreadId, "thread-user", "local-user", {
@@ -722,11 +776,20 @@ describe("app-server runtime event projection", () => {
   });
 });
 
-function createFixture(threadIds: string[], options: { rejectUnsupportedRequests?: boolean } = {}) {
+function createFixture(
+  threadIds: string[],
+  options: {
+    readThread?: (
+      threadId: string,
+      options: { includeTurns?: boolean },
+    ) => Promise<AppServerThread>;
+    rejectUnsupportedRequests?: boolean;
+  } = {},
+) {
   const rejectRequest = vi.fn<(requestId: number, code: number, message: string) => Promise<void>>(
     async () => undefined,
   );
-  const appServer = { rejectRequest };
+  const appServer = { readThread: options.readThread, rejectRequest };
   const threads = new Map(
     threadIds.map((threadId) => [
       threadId,
