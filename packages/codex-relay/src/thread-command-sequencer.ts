@@ -62,6 +62,7 @@ export type ThreadCommandSequencer = {
   getAcceptedCommand(clientUserMessageId: string): Promise<ThreadCommandAcceptance | undefined>;
   listRecoverableQueuedInputs(threadId?: string): Promise<QueuedInput[]>;
   recoverQueuedInput(inputId: string, now?: number): Promise<QueuedInput | undefined>;
+  runThreadOperation<T>(threadId: string, operation: () => Promise<T>): Promise<T>;
   startNextQueuedInput(threadId: string): Promise<ThreadCommandAcceptance | undefined>;
   steerQueuedInput(inputId: string): Promise<ThreadCommandAcceptance | undefined>;
 };
@@ -554,6 +555,9 @@ export function createThreadCommandSequencer(
         { error: null, result: null, status: "queued" },
         recoveredAt,
       );
+    },
+    runThreadOperation(threadId, operation) {
+      return threadLocks.run(threadId, operation);
     },
     startNextQueuedInput,
     steerQueuedInput,

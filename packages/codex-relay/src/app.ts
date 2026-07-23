@@ -822,10 +822,11 @@ export function createApp(options: AppOptions = {}) {
               if (notification.method === "turn/completed") {
                 const terminalThreadId = projected.find((event) => event.threadId)?.threadId;
                 if (terminalThreadId) {
-                  const continuation = await preserveRunningStateForQueuedContinuation(
-                    terminalThreadId,
-                    projected,
-                  );
+                  const continuation = threadCommandSequencer
+                    ? await threadCommandSequencer.runThreadOperation(terminalThreadId, () =>
+                        preserveRunningStateForQueuedContinuation(terminalThreadId, projected),
+                      )
+                    : await preserveRunningStateForQueuedContinuation(terminalThreadId, projected);
                   projected = continuation.drafts;
                   continued = continuation.continued;
                 }

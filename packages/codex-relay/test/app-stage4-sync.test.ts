@@ -324,6 +324,169 @@ describe("stage 4 cross-client synchronization", () => {
     ]);
   });
 
+  it("waits for an in-flight queued input before handling turn completion", async () => {
+    const store = await createRelayStateStore(":memory:");
+    await store.upsertThreadRuntimeOwner({
+      owner: "relay",
+      runtimeId: "runtime-relay",
+      threadId: "thread-queue-completion-race",
+    });
+    let status: "idle" | "running" = "running";
+    const queuedInputPersistenceStarted = deferred<void>();
+    const releaseQueuedInputPersistence = deferred<void>();
+    const completionQueueCheckStarted = deferred<void>();
+    const createQueuedInput = store.createQueuedInput.bind(store);
+    store.createQueuedInput = async (input) => {
+      if (input.clientUserMessageId === "queued-during-completion") {
+        queuedInputPersistenceStarted.resolve();
+        await releaseQueuedInputPersistence.promise;
+      }
+      return createQueuedInput(input);
+    };
+    const listQueuedInputs = store.listQueuedInputs.bind(store);
+    store.listQueuedInputs = async (options) => {
+      if (options?.limit === 1 && options.statuses?.length === 1) {
+        completionQueueCheckStarted.resolve();
+      }
+      return listQueuedInputs(options);
+    };
+    const startTurn = vi.fn<CodexAppServerClient["startTurn"]>(async () => {
+      status = "running";
+      return turn("turn-from-raced-queue", "running");
+    });
+    const appServer = appServerFixture({
+      readThread: async () =>
+        thread(
+          "thread-queue-completion-race",
+          status,
+          status === "running" ? [turn("turn-active", "running")] : [],
+        ),
+      startTurn,
+    });
+    const app = createApp({
+      appServer: appServer.client as never,
+      relayStateStore: store,
+      runtimeId: "runtime-relay",
+      syncRuntimeMode: "relay_private",
+      workspacePath: "/tmp",
+    });
+
+    const submitted = app.request("/v1/threads/thread-queue-completion-race/input", {
+      body: JSON.stringify({
+        clientUserMessageId: "queued-during-completion",
+        prompt: "Do not strand this input",
+      }),
+      headers: { "content-type": "application/json" },
+      method: "POST",
+    });
+    await queuedInputPersistenceStarted.promise;
+
+    status = "idle";
+    appServer.emitNotification({
+      method: "turn/completed",
+      params: {
+        threadId: "thread-queue-completion-race",
+        turn: turn("turn-active", "completed"),
+        turnId: "turn-active",
+      },
+    });
+    await expect(
+      Promise.race([
+        completionQueueCheckStarted.promise.then(() => "checked"),
+        delay(25).then(() => "waiting"),
+      ]),
+    ).resolves.toBe("waiting");
+
+    releaseQueuedInputPersistence.resolve();
+    expect((await submitted).status).toBe(202);
+    await completionQueueCheckStarted.promise;
+    await waitUntil(() => startTurn.mock.calls.length === 1);
+    await expect(
+      store.getQueuedInputByClientUserMessageId("queued-during-completion"),
+    ).resolves.toMatchObject({
+      acceptedAs: "start",
+      status: "completed",
+      turnId: "turn-from-raced-queue",
+    });
+  });
+
+  it("admits input after an in-flight completion check sees the thread become idle", async () => {
+    const store = await createRelayStateStore(":memory:");
+    await store.upsertThreadRuntimeOwner({
+      owner: "relay",
+      runtimeId: "runtime-relay",
+      threadId: "thread-completion-input-race",
+    });
+    let status: "idle" | "running" = "running";
+    const completionQueueCheckStarted = deferred<void>();
+    const releaseCompletionQueueCheck = deferred<void>();
+    const listQueuedInputs = store.listQueuedInputs.bind(store);
+    store.listQueuedInputs = async (options) => {
+      if (options?.limit === 1 && options.statuses?.length === 1) {
+        completionQueueCheckStarted.resolve();
+        await releaseCompletionQueueCheck.promise;
+      }
+      return listQueuedInputs(options);
+    };
+    const startTurn = vi.fn<CodexAppServerClient["startTurn"]>(async () => {
+      status = "running";
+      return turn("turn-after-completion-check", "running");
+    });
+    const appServer = appServerFixture({
+      readThread: async () =>
+        thread(
+          "thread-completion-input-race",
+          status,
+          status === "running" ? [turn("turn-active", "running")] : [],
+        ),
+      startTurn,
+    });
+    const app = createApp({
+      appServer: appServer.client as never,
+      relayStateStore: store,
+      runtimeId: "runtime-relay",
+      syncRuntimeMode: "relay_private",
+      workspacePath: "/tmp",
+    });
+
+    status = "idle";
+    appServer.emitNotification({
+      method: "turn/completed",
+      params: {
+        threadId: "thread-completion-input-race",
+        turn: turn("turn-active", "completed"),
+        turnId: "turn-active",
+      },
+    });
+    await completionQueueCheckStarted.promise;
+    const submitted = app.request("/v1/threads/thread-completion-input-race/input", {
+      body: JSON.stringify({
+        clientUserMessageId: "input-after-completion-check",
+        prompt: "Start on the now-idle thread",
+      }),
+      headers: { "content-type": "application/json" },
+      method: "POST",
+    });
+    await delay(25);
+    expect(startTurn).not.toHaveBeenCalled();
+
+    releaseCompletionQueueCheck.resolve();
+    const response = await submitted;
+    expect(response.status).toBe(202);
+    await expect(response.json()).resolves.toMatchObject({
+      acceptedAs: "start",
+      queueLength: 0,
+    });
+    expect(startTurn).toHaveBeenCalledTimes(1);
+    await expect(
+      store.getQueuedInputByClientUserMessageId("input-after-completion-check"),
+    ).resolves.toMatchObject({
+      acceptedAs: "start",
+      status: "completed",
+      turnId: "turn-after-completion-check",
+    });
+  });
+
   it("uses the authenticated client id for presence instead of the request body", async () => {
     const sessions = await createTursoPairingSessionStore(":memory:");
     await sessions.createSession("phone-token", {
