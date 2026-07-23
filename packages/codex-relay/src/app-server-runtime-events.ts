@@ -707,17 +707,18 @@ function projectAgentMessageDelta(
   }
   ensureThread(state, threadId, "running");
   rememberActiveTurn(state, threadId, turnId, tracking);
-  if (!state.messagesByThreadId.get(threadId)?.some((message) => message.id === itemId)) {
-    appendMessageWithId(state.messagesByThreadId, threadId, itemId, {
-      role: "assistant",
-      content: "",
-      state: "streaming",
-      turnId,
-    });
-  }
-  const existingMessage = state.messagesByThreadId
+  let existingMessage = state.messagesByThreadId
     .get(threadId)
     ?.find((message) => message.id === itemId);
+  const createdMessage = existingMessage
+    ? undefined
+    : appendMessageWithId(state.messagesByThreadId, threadId, itemId, {
+        role: "assistant",
+        content: "",
+        state: "streaming",
+        turnId,
+      });
+  existingMessage ??= createdMessage;
   const existingContent = existingMessage?.content ?? "";
   // Exact repeated chunks are ambiguous without a protocol source sequence.
   // Preserve them as incremental text rather than silently dropping valid
@@ -734,21 +735,33 @@ function projectAgentMessageDelta(
   tracking.deltaOrdinalsByItemId.set(itemId, ordinal);
   tracking.assistantMessageId = itemId;
   tracking.producedTurnOutput = true;
-  updateThread(state.threads, state.messagesByThreadId, threadId, {
+  const thread = updateThread(state.threads, state.messagesByThreadId, threadId, {
     lastResult: message.content,
     state: "running",
   });
   if (!normalizedDelta) {
     return [];
   }
-  return [
+  const events: RuntimeEventDraft[] = [];
+  if (createdMessage) {
+    events.push(
+      runtimeEventDraft(
+        state,
+        sourceEventId,
+        { type: "thread.message.created", thread, message: createdMessage },
+        { identity: "assistant-created", itemId, threadId, turnId },
+      ),
+    );
+  }
+  events.push(
     runtimeEventDraft(
       state,
       sourceEventId,
       { type: "thread.message.delta", delta: normalizedDelta, messageId: itemId, threadId },
       { identity: { content: message.content, ordinal }, itemId, threadId, turnId },
     ),
-  ];
+  );
+  return events;
 }
 
 function projectCommandOutputDelta(

@@ -161,10 +161,36 @@ describe("app-server runtime event projection", () => {
     const first = mapper.projectNotification(notification);
     const second = mapper.projectNotification(notification);
 
-    expect(eventPayload(first[0])).toMatchObject({ delta: "ha" });
+    expect(eventPayload(first[1])).toMatchObject({ delta: "ha" });
     expect(eventPayload(second[0])).toMatchObject({ delta: "ha" });
-    expect(first[0]?.eventId).not.toBe(second[0]?.eventId);
+    expect(first[1]?.eventId).not.toBe(second[0]?.eventId);
     expect(state.messagesByThreadId.get("thread-delta")?.[0]?.content).toBe("haha");
+  });
+
+  it("creates an unknown assistant item before publishing its first delta", () => {
+    const { mapper } = createFixture(["thread-mid-item"]);
+
+    const events = mapper.projectNotification({
+      method: "item/agentMessage/delta",
+      params: {
+        delta: "first chunk",
+        itemId: "assistant-mid-item",
+        threadId: "thread-mid-item",
+        turnId: "turn-mid-item",
+      },
+    });
+
+    expect(events.map((event) => event.type)).toEqual([
+      "thread.message.created",
+      "thread.message.delta",
+    ]);
+    expect(eventPayload(events[0])).toMatchObject({
+      message: { content: "", id: "assistant-mid-item", state: "streaming" },
+    });
+    expect(eventPayload(events[1])).toMatchObject({
+      delta: "first chunk",
+      messageId: "assistant-mid-item",
+    });
   });
 
   it("streams reasoning summary and text deltas into one completed thinking message", () => {
