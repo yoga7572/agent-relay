@@ -12,6 +12,7 @@ import {
   type RuntimeMode,
   type RuntimePreferences,
   type ThreadCollaborationMode,
+  type ThreadSummary,
 } from "./api-schema.js";
 import type { AppServerTurnStartParams, AppServerUserInput } from "./app-server.js";
 import { attachmentReferenceLabel, defaultCodexModel } from "./app-server-mapping.js";
@@ -195,10 +196,37 @@ export function withRuntimePreferences<T extends RuntimeOptionSubset>(
   };
 }
 
+export function inheritSharedThreadSettings<T extends RuntimeOptionSubset>(
+  options: T,
+  thread: Pick<ThreadSummary, "runtimeOwner"> | undefined,
+): T {
+  if (thread?.runtimeOwner !== "desktop" && thread?.runtimeOwner !== "shared") {
+    return options;
+  }
+  return {
+    ...options,
+    approvalPolicy: undefined,
+    collaborationMode: undefined,
+    inheritThreadSettings: true,
+    model: undefined,
+    reasoningEffort: undefined,
+    runtimeMode: undefined,
+    sandboxMode: undefined,
+    serviceTier: undefined,
+  };
+}
+
 export function resolveAppServerRuntime(
   options: RuntimeOptionSubset | undefined,
   workspacePath: string,
 ) {
+  if (options?.inheritThreadSettings) {
+    return {
+      approvalPolicy: undefined,
+      sandbox: undefined,
+      sandboxPolicy: undefined,
+    };
+  }
   const runtime = resolveRuntimeOptions(options?.runtimeMode) ?? {};
   const sandbox = options?.sandboxMode ?? runtime.sandboxMode ?? "workspace-write";
   const approvalPolicy = options?.approvalPolicy ?? runtime.approvalPolicy ?? "on-request";

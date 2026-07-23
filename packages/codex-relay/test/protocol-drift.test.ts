@@ -64,6 +64,7 @@ const CONSUMED_SERVER_METHODS = [
   "item/tool/requestUserInput",
   "thread/goal/cleared",
   "thread/goal/updated",
+  "thread/settings/updated",
   "thread/status/changed",
   "turn/completed",
   "turn/diff/updated",

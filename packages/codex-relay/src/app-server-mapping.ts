@@ -7,9 +7,12 @@ import { basename } from "node:path";
 import { z } from "zod";
 
 import {
+  ApprovalModeSchema,
   ChatMessageSchema,
   promptMarkdownWithSkills,
   ReasoningEffortSchema,
+  SandboxModeSchema,
+  ThreadCollaborationModeSchema,
   ThreadGoalSchema,
   ThreadGoalStatusSchema,
   ThreadSummarySchema,
@@ -172,6 +175,56 @@ export function mapAppServerThread(
     lastMessagePreview: thread.preview ? preview(thread.preview) : undefined,
     lastActivityAt: updatedAt,
   });
+}
+
+export function appServerThreadSettingsMetadata(value: unknown): Partial<ThreadSummary> {
+  const settings = objectRecord(value);
+  if (!settings) {
+    return {};
+  }
+
+  const rawApprovalPolicy = firstString(settings, ["approvalPolicy"]);
+  const approvalPolicy = ApprovalModeSchema.safeParse(
+    rawApprovalPolicy === "untrusted" ? "on-failure" : rawApprovalPolicy,
+  );
+  const sandboxPolicy = objectRecord(settings.sandboxPolicy);
+  const sandboxMode = SandboxModeSchema.safeParse(
+    sandboxPolicy?.type === "dangerFullAccess"
+      ? "danger-full-access"
+      : sandboxPolicy?.type === "workspaceWrite"
+        ? "workspace-write"
+        : sandboxPolicy?.type === "readOnly"
+          ? "read-only"
+          : undefined,
+  );
+  const collaborationMode = ThreadCollaborationModeSchema.safeParse(
+    firstString(objectRecord(settings.collaborationMode), ["mode"]),
+  );
+  const runtimeMode =
+    approvalPolicy.success && sandboxMode.success
+      ? approvalPolicy.data === "never" && sandboxMode.data === "danger-full-access"
+        ? "full-access"
+        : approvalPolicy.data === "on-failure" && sandboxMode.data === "workspace-write"
+          ? "auto"
+          : approvalPolicy.data === "on-request" && sandboxMode.data === "workspace-write"
+            ? "on-request"
+            : undefined
+      : undefined;
+  const effort = firstString(settings, ["effort"]);
+  const model = firstString(settings, ["model"]);
+  const serviceTier = firstString(settings, ["serviceTier"]);
+
+  return {
+    ...(approvalPolicy.success ? { approvalPolicy: approvalPolicy.data } : {}),
+    ...(collaborationMode.success ? { collaborationMode: collaborationMode.data } : {}),
+    ...(model ? { model } : {}),
+    ...(runtimeMode ? { runtimeMode } : {}),
+    ...(sandboxMode.success ? { sandboxMode: sandboxMode.data } : {}),
+    ...(settings.effort === null ? { reasoningEffort: undefined } : {}),
+    ...(effort ? { reasoningEffort: effort } : {}),
+    ...(settings.serviceTier === null ? { serviceTier: undefined } : {}),
+    ...(serviceTier ? { serviceTier } : {}),
+  };
 }
 
 export function mapAppServerThreadGoal(goal: AppServerThreadGoal | null): ThreadGoal | null {

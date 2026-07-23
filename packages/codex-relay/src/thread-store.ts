@@ -668,6 +668,7 @@ export function localThreadMessageDetail(
 export type RuntimeOptionSubset = {
   approvalPolicy?: string;
   collaborationMode?: ThreadCollaborationMode;
+  inheritThreadSettings?: boolean;
   model?: string;
   serviceTier?: string;
   reasoningEffort?: string;

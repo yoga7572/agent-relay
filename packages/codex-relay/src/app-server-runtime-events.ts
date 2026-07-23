@@ -15,6 +15,7 @@ import type {
   CodexAppServerClient,
 } from "./app-server.js";
 import {
+  appServerThreadSettingsMetadata,
   appServerThreadGoalFromParams,
   isAppServerTurnRunning,
   isApprovalServerRequest,
@@ -65,6 +66,7 @@ type ThreadProjectionTracking = {
   observedInputRequest: boolean;
   producedTurnOutput: boolean;
   reasoningPartsByItemId: Map<string, Map<string, string>>;
+  settingsRevision: number;
 };
 
 type RegisteredLocalUserMessage = {
@@ -232,13 +234,15 @@ export function projectAppServerNotification(
   const canonicalMethod = canonicalNotificationMethod(notification.method);
   const identityParams = isTextDeltaNotification(notification.method)
     ? deltaIdentityParams(state, params, threadId, tracking)
-    : canonicalMethod === "turn-terminal"
-      ? {
-          ...params,
-          relayTerminalError: turnErrorMessage(params),
-          relayTerminalState: terminalTurnState(notification.method, params),
-        }
-      : params;
+    : notification.method === "thread/settings/updated"
+      ? settingsIdentityParams(params, tracking)
+      : canonicalMethod === "turn-terminal"
+        ? {
+            ...params,
+            relayTerminalError: turnErrorMessage(params),
+            relayTerminalState: terminalTurnState(notification.method, params),
+          }
+        : params;
   const sourceEventId = buildSourceEventId(state, {
     itemId: notificationItemId(notification.method, params),
     method: canonicalMethod,
@@ -256,6 +260,8 @@ export function projectAppServerNotification(
   switch (notification.method) {
     case "thread/status/changed":
       return projectThreadStatus(state, params, threadId, tracking, sourceEventId);
+    case "thread/settings/updated":
+      return projectThreadSettings(state, params, threadId, sourceEventId);
     case "thread/goal/updated":
     case "thread/goal/cleared":
       return projectThreadGoal(state, notification.method, params, threadId, sourceEventId);
@@ -470,6 +476,24 @@ function projectThreadStatus(
       ? { activeTurnOrigin: state.threads.get(threadId)?.activeTurnOrigin ?? "external" }
       : {}),
   });
+  return [
+    runtimeEventDraft(state, sourceEventId, { type: "thread.state.changed", thread }, { threadId }),
+  ];
+}
+
+function projectThreadSettings(
+  state: AppServerRuntimeEventProjectionState,
+  params: Record<string, unknown> | undefined,
+  threadId: string,
+  sourceEventId: string,
+) {
+  ensureThread(state, threadId, "idle");
+  const thread = updateThread(
+    state.threads,
+    state.messagesByThreadId,
+    threadId,
+    appServerThreadSettingsMetadata(params?.threadSettings),
+  );
   return [
     runtimeEventDraft(state, sourceEventId, { type: "thread.state.changed", thread }, { threadId }),
   ];
@@ -1289,6 +1313,11 @@ function sourceIdentityParams(method: string, value: unknown): unknown {
   switch (method) {
     case "thread/status/changed":
       return { status: params.status };
+    case "thread/settings/updated":
+      return {
+        revision: params.relaySettingsRevision,
+        threadSettings: params.threadSettings,
+      };
     case "thread/goal/updated":
     case "thread/goal/cleared":
       return { goal: params.goal ?? null };
@@ -1382,6 +1411,14 @@ function shouldRememberNotification(method: string) {
   );
 }
 
+function settingsIdentityParams(
+  params: Record<string, unknown> | undefined,
+  tracking: ThreadProjectionTracking,
+) {
+  tracking.settingsRevision += 1;
+  return { ...params, relaySettingsRevision: tracking.settingsRevision };
+}
+
 function rememberSourceEvent(
   state: AppServerRuntimeEventProjectionState,
   eventId: string,
@@ -1427,6 +1464,7 @@ function threadTracking(state: AppServerRuntimeEventProjectionState, threadId: s
     observedInputRequest: false,
     producedTurnOutput: false,
     reasoningPartsByItemId: new Map(),
+    settingsRevision: 0,
   };
   state.trackingByThreadId.set(threadId, tracking);
   return tracking;

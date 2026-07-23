@@ -18,8 +18,6 @@ import {
   type PromptAttachment,
   type PromptSkill,
   type RunThreadResponse,
-  type RuntimeMode,
-  type ThreadCollaborationMode,
   type ThreadSummary,
 } from "./api-schema.js";
 import type {
@@ -108,15 +106,7 @@ export type QueuedThreadInput = {
   attachments: PromptAttachment[];
   id: string;
   prompt: string;
-  runOptions: {
-    model?: string;
-    serviceTier?: string;
-    approvalPolicy?: string;
-    sandboxMode?: string;
-    runtimeMode?: RuntimeMode;
-    reasoningEffort?: string;
-    collaborationMode?: ThreadCollaborationMode;
-  };
+  runOptions: RuntimeOptionSubset;
   skills: PromptSkill[];
   workspacePath: string;
 };
@@ -157,15 +147,7 @@ export function createThreadRecord(input: {
 export async function createAppServerThreadRecord(input: {
   appServer: CodexAppServerClient;
   messagesByThreadId: Map<string, ChatMessage[]>;
-  options: {
-    approvalPolicy?: string;
-    collaborationMode?: ThreadCollaborationMode;
-    model?: string;
-    serviceTier?: string;
-    reasoningEffort?: string;
-    runtimeMode?: RuntimeMode;
-    sandboxMode?: string;
-  };
+  options: RuntimeOptionSubset;
   persistRuntimeOptions?: boolean;
   threads: Map<string, ThreadMetadata>;
   title?: string;
@@ -200,15 +182,7 @@ export async function runPromptBuffered(input: {
   liveThreads: Map<string, ReturnType<CodexClient["startThread"]>>;
   messagesByThreadId: Map<string, ChatMessage[]>;
   prompt: string;
-  runOptions: {
-    model?: string;
-    serviceTier?: string;
-    runtimeMode?: RuntimeMode;
-    approvalPolicy?: string;
-    sandboxMode?: string;
-    reasoningEffort?: string;
-    collaborationMode?: ThreadCollaborationMode;
-  };
+  runOptions: RuntimeOptionSubset;
   skills: PromptSkill[];
   threadId: string;
   threadOptions: Parameters<CodexClient["startThread"]>[0];
@@ -309,15 +283,7 @@ export async function runPromptStreamed(input: {
   prompt: string;
   secureSession?: SecureSessionHandle;
   steeringThreads: Set<string>;
-  runOptions: {
-    model?: string;
-    serviceTier?: string;
-    runtimeMode?: RuntimeMode;
-    approvalPolicy?: string;
-    sandboxMode?: string;
-    reasoningEffort?: string;
-    collaborationMode?: ThreadCollaborationMode;
-  };
+  runOptions: RuntimeOptionSubset;
   skills: PromptSkill[];
   threadId: string;
   threadOptions: Parameters<CodexClient["startThread"]>[0];
@@ -552,15 +518,18 @@ export async function startAppServerTurn(
   input: QueuedThreadInput,
 ) {
   const runtime = resolveAppServerRuntime(input.runOptions, input.workspacePath);
+  const inheritThreadSettings = input.runOptions.inheritThreadSettings === true;
   const params: AppServerTurnStartParams = {
     approvalPolicy: runtime.approvalPolicy,
-    collaborationMode: appServerCollaborationMode(input.runOptions),
+    collaborationMode: inheritThreadSettings
+      ? undefined
+      : appServerCollaborationMode(input.runOptions),
     cwd: input.workspacePath,
-    effort: input.runOptions.reasoningEffort ?? null,
+    effort: inheritThreadSettings ? undefined : (input.runOptions.reasoningEffort ?? null),
     input: appServerTurnInput(input.prompt, input.attachments, input.skills),
-    model: input.runOptions.model ?? null,
+    model: inheritThreadSettings ? undefined : (input.runOptions.model ?? null),
     sandboxPolicy: runtime.sandboxPolicy,
-    serviceTier: input.runOptions.serviceTier ?? null,
+    serviceTier: inheritThreadSettings ? undefined : (input.runOptions.serviceTier ?? null),
     threadId,
   };
 
@@ -611,10 +580,12 @@ export async function resumeAppServerThread(
     approvalPolicy: runtime.approvalPolicy,
     cwd: input.workspacePath,
     excludeTurns: false,
-    model: input.runOptions.model ?? null,
+    model: input.runOptions.inheritThreadSettings ? undefined : (input.runOptions.model ?? null),
     persistExtendedHistory: true,
     sandbox: runtime.sandbox,
-    serviceTier: input.runOptions.serviceTier ?? null,
+    serviceTier: input.runOptions.inheritThreadSettings
+      ? undefined
+      : (input.runOptions.serviceTier ?? null),
     threadId,
   });
 }
@@ -1030,15 +1001,7 @@ export async function runAppServerPromptStreamed(input: {
   pendingApprovals: Map<string, PendingApproval>;
   queuedInputsByThreadId: Map<string, QueuedThreadInput[]>;
   prompt: string;
-  runOptions: {
-    model?: string;
-    serviceTier?: string;
-    approvalPolicy?: string;
-    sandboxMode?: string;
-    runtimeMode?: RuntimeMode;
-    reasoningEffort?: string;
-    collaborationMode?: ThreadCollaborationMode;
-  };
+  runOptions: RuntimeOptionSubset;
   secureSession?: SecureSessionHandle;
   skills: PromptSkill[];
   steeringThreads: Set<string>;
@@ -1873,14 +1836,7 @@ export async function recoverMissingAppServerThread(input: {
   appServer: CodexAppServerClient;
   messagesByThreadId: Map<string, ChatMessage[]>;
   prompt: string;
-  runOptions: {
-    approvalPolicy?: string;
-    model?: string;
-    serviceTier?: string;
-    reasoningEffort?: string;
-    runtimeMode?: RuntimeMode;
-    sandboxMode?: string;
-  };
+  runOptions: RuntimeOptionSubset;
   threadId: string;
   threads: Map<string, ThreadMetadata>;
   userMessageId: string;

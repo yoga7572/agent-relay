@@ -15,6 +15,42 @@ import { RuntimeEventProjector, type RuntimeEventDraft } from "../src/runtime-ev
 import { appendMessageWithId } from "../src/thread-store.js";
 
 describe("app-server runtime event projection", () => {
+  it("tracks app-server thread settings without downgrading full-access Desktop tasks", () => {
+    const { mapper } = createFixture(["thread-settings"]);
+    const notification = {
+      method: "thread/settings/updated",
+      params: {
+        threadId: "thread-settings",
+        threadSettings: {
+          approvalPolicy: "never",
+          collaborationMode: { mode: "default", settings: {} },
+          cwd: "/workspace",
+          effort: "ultra",
+          model: "gpt-5.6-sol",
+          modelProvider: "proxy",
+          sandboxPolicy: { type: "dangerFullAccess" },
+          serviceTier: "priority",
+        },
+      },
+    } satisfies AppServerNotification;
+
+    const projected = mapper.projectNotification(notification);
+
+    expect(eventPayload(projected[0])).toMatchObject({
+      type: "thread.state.changed",
+      thread: {
+        approvalPolicy: "never",
+        collaborationMode: "default",
+        model: "gpt-5.6-sol",
+        reasoningEffort: "ultra",
+        runtimeMode: "full-access",
+        sandboxMode: "danger-full-access",
+        serviceTier: "priority",
+      },
+    });
+    expect(mapper.projectNotification(notification)).toHaveLength(1);
+  });
+
   it("projects thread, turn, item, delta, plan, goal, and terminal notifications once", () => {
     const { mapper, state } = createFixture(["thread-1"]);
     const now = Date.now() / 1000;

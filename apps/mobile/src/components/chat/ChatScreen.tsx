@@ -87,7 +87,10 @@ import {
   hapticSuccess,
   hapticWarning,
 } from "@/lib/haptics";
-import { runtimePreferencesForWorkspace } from "@/lib/runtime-preferences";
+import {
+  runtimePreferencesForThread,
+  runtimePreferencesForWorkspace,
+} from "@/lib/runtime-preferences";
 import {
   type ThreadSnapshotErrors,
   updateThreadSnapshotError,
@@ -624,9 +627,12 @@ export function ChatScreen({ initialPairingUrl }: ChatScreenProps = {}) {
     ? optimisticRuntimePreferencesByWorkspacePath[activeWorkspacePath]
     : optimisticRuntimePreferences;
   const activeRuntimePreferences = runtimePreferencesWithAvailableServiceTier(
-    runtimePreferencesForWorkspace(
-      optimisticWorkspacePreferences ?? workspacePreferences,
-      statusPreferences,
+    runtimePreferencesForThread(
+      activeThread,
+      runtimePreferencesForWorkspace(
+        optimisticWorkspacePreferences ?? workspacePreferences,
+        statusPreferences,
+      ),
     ),
   );
   const runtimeMode = activeRuntimePreferences.runtimeMode;
@@ -3201,9 +3207,12 @@ export function ChatScreen({ initialPairingUrl }: ChatScreenProps = {}) {
       ? optimisticRuntimePreferencesByWorkspacePath[targetWorkspacePath]
       : optimisticRuntimePreferences;
     return runtimePreferencesWithAvailableServiceTier(
-      runtimePreferencesForWorkspace(
-        optimisticWorkspacePreferences ?? cachedWorkspacePreferences,
-        cachedStatus?.preferences ?? { runtimeMode: "default" },
+      runtimePreferencesForThread(
+        thread,
+        runtimePreferencesForWorkspace(
+          optimisticWorkspacePreferences ?? cachedWorkspacePreferences,
+          cachedStatus?.preferences ?? { runtimeMode: "default" },
+        ),
       ),
     );
   }

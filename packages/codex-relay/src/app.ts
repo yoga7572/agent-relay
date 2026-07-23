@@ -305,6 +305,7 @@ import {
   buildThreadOptions,
   collaborationModeTemplates,
   hasExplicitRunOptions,
+  inheritSharedThreadSettings,
   promptForCollaborationMode,
   promptWithAttachmentReferences,
   promptWithAttachments,
@@ -867,7 +868,10 @@ export function createApp(options: AppOptions = {}) {
       throw new Error(`Queued input ${input.inputId} has an invalid payload.`);
     }
     const workspace = input.payload.workspacePath;
-    const parsed = StreamThreadRunRequestSchema.parse(input.payload);
+    const parsed = inheritSharedThreadSettings(
+      StreamThreadRunRequestSchema.parse(input.payload),
+      threads.get(input.threadId),
+    );
     if (!parsed.prompt || typeof workspace !== "string" || !workspace) {
       throw new Error(`Queued input ${input.inputId} is missing prompt or workspacePath.`);
     }
@@ -5013,9 +5017,9 @@ export function createApp(options: AppOptions = {}) {
       );
     }
 
-    const runOptions = withRuntimePreferences(
-      await preferences.read(knownThread.cwd ?? workspacePath),
-      parsed.data,
+    const runOptions = inheritSharedThreadSettings(
+      withRuntimePreferences(await preferences.read(knownThread.cwd ?? workspacePath), parsed.data),
+      knownThread,
     );
     const skills = runOptions.skills ?? [];
     const prompt = runOptions.prompt;
@@ -5098,9 +5102,9 @@ export function createApp(options: AppOptions = {}) {
         409,
       );
     }
-    const runOptions = withRuntimePreferences(
-      await preferences.read(knownThread.cwd ?? workspacePath),
-      parsed.data,
+    const runOptions = inheritSharedThreadSettings(
+      withRuntimePreferences(await preferences.read(knownThread.cwd ?? workspacePath), parsed.data),
+      knownThread,
     );
     const skills = runOptions.skills ?? [];
     const prompt = runOptions.prompt;
@@ -5863,9 +5867,9 @@ export function createApp(options: AppOptions = {}) {
       );
     }
 
-    const runOptions = withRuntimePreferences(
-      await preferences.read(knownThread.cwd ?? workspacePath),
-      parsed.data,
+    const runOptions = inheritSharedThreadSettings(
+      withRuntimePreferences(await preferences.read(knownThread.cwd ?? workspacePath), parsed.data),
+      knownThread,
     );
     relayDebugLog("thread.stream.accepted", {
       hasPrompt: Boolean(runOptions.prompt),
