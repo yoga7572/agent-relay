@@ -1956,14 +1956,18 @@ export function observeAppServerPushNotifications(
   dispatcher: PushNotificationDispatcher,
 ) {
   const dispatchedEventIds = new Set<string>();
-  const dispatch = (event: PushNotificationEvent, eventId: string) => {
-    if (dispatchedEventIds.has(eventId)) {
-      return;
-    }
+  const classifyTerminalPush = createAppServerTerminalPushClassifier();
+  const rememberEventId = (eventId: string) => {
     if (dispatchedEventIds.size >= 1000) {
       dispatchedEventIds.clear();
     }
     dispatchedEventIds.add(eventId);
+  };
+  const dispatch = (event: PushNotificationEvent, eventId: string) => {
+    if (dispatchedEventIds.has(eventId)) {
+      return;
+    }
+    rememberEventId(eventId);
     void dispatcher.dispatch(event).catch((error) => {
       relayDebugLog("push_notification.dispatch_failed", {
         error: errorMessage(error),
@@ -1975,11 +1979,16 @@ export function observeAppServerPushNotifications(
   };
 
   appServer.onNotification((notification) => {
-    const event = pushNotificationEventFromTerminalNotification(notification);
+    const { event, suppress } = classifyTerminalPush(notification);
     if (!event) {
       return;
     }
-    dispatch(event, `${event.intent}:${event.threadId}:${event.turnId ?? ""}`);
+    const eventId = terminalPushNotificationEventId(event);
+    if (suppress) {
+      rememberEventId(eventId);
+      return;
+    }
+    dispatch(event, eventId);
   });
 
   appServer.onRequest((request) => {
@@ -1989,6 +1998,61 @@ export function observeAppServerPushNotifications(
     }
     dispatch(event, `${event.intent}:${event.threadId}:${event.turnId ?? ""}:${request.id}`);
   });
+}
+
+export function createAppServerTerminalPushClassifier() {
+  const subagentThreadIds = new Set<string>();
+  const suppressedTerminalEventIds = new Set<string>();
+  return (notification: AppServerNotification) => {
+    rememberSubagentThreadIds(notification, subagentThreadIds);
+    const event = pushNotificationEventFromTerminalNotification(notification);
+    if (!event) {
+      return { event, suppress: false };
+    }
+    const eventId = terminalPushNotificationEventId(event);
+    if (suppressedTerminalEventIds.has(eventId)) {
+      return { event, suppress: true };
+    }
+    const suppress = subagentThreadIds.delete(event.threadId);
+    if (suppress) {
+      if (suppressedTerminalEventIds.size >= 1000) {
+        const oldest = suppressedTerminalEventIds.values().next().value;
+        if (oldest) {
+          suppressedTerminalEventIds.delete(oldest);
+        }
+      }
+      suppressedTerminalEventIds.add(eventId);
+    }
+    return {
+      event,
+      suppress,
+    };
+  };
+}
+
+function terminalPushNotificationEventId(event: PushNotificationEvent) {
+  return `${event.intent}:${event.threadId}:${event.turnId ?? ""}`;
+}
+
+function rememberSubagentThreadIds(
+  notification: AppServerNotification,
+  subagentThreadIds: Set<string>,
+) {
+  const item = recordParams(notification)?.item;
+  if (!item || typeof item !== "object" || Array.isArray(item)) {
+    return;
+  }
+  const record = item as Record<string, unknown>;
+  if (
+    record.type !== "collabAgentToolCall" ||
+    !["spawnAgent", "sendInput", "resumeAgent"].includes(String(record.tool))
+  ) {
+    return;
+  }
+
+  for (const threadId of stringArray(record.receiverThreadIds)) {
+    subagentThreadIds.add(threadId);
+  }
 }
 
 export function pushNotificationEventFromTerminalNotification(notification: AppServerNotification) {

@@ -310,6 +310,7 @@ import {
   withRuntimePreferences,
 } from "./run-options.js";
 import {
+  createAppServerTerminalPushClassifier,
   createAppServerThreadRecord,
   createThreadRecord,
   debugReason,
@@ -318,7 +319,6 @@ import {
   pendingInputRequestFromApproval,
   pendingInputRequestsForThread,
   pushNotificationEventFromApprovalRequest,
-  pushNotificationEventFromTerminalNotification,
   queuedThreadInputSummary,
   removeQueuedInput,
   resolveAppServerRequest,
@@ -605,6 +605,7 @@ export function createApp(options: AppOptions = {}) {
   const appServerEventMapper = projectionState
     ? createAppServerRuntimeEventMapper(projectionState)
     : undefined;
+  const classifyTerminalPush = createAppServerTerminalPushClassifier();
   const dispatchProjectedPush = (
     event: PushNotificationEvent | undefined,
     projectedCount: number,
@@ -743,6 +744,7 @@ export function createApp(options: AppOptions = {}) {
         },
         projectNotification: appServerEventMapper
           ? async (notification) => {
+              const terminalPush = classifyTerminalPush(notification);
               let projected = appServerEventMapper.projectNotification(notification);
               let continued = false;
               if (notification.method === "turn/completed") {
@@ -756,10 +758,9 @@ export function createApp(options: AppOptions = {}) {
                   continued = continuation.continued;
                 }
               }
-              dispatchProjectedPush(
-                pushNotificationEventFromTerminalNotification(notification),
-                projected.length,
-              );
+              if (!terminalPush.suppress) {
+                dispatchProjectedPush(terminalPush.event, projected.length);
+              }
               if (continued) {
                 const terminalThreadId = projected.find((event) => event.threadId)?.threadId;
                 if (terminalThreadId) {

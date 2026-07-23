@@ -16,6 +16,7 @@ import type { CodexClient, CodexThread } from "../src/codex.js";
 import { createTursoPairingSessionStore } from "../src/pairing-store.js";
 import { createFileRuntimePreferencesStore } from "../src/preferences-store.js";
 import type { PushNotificationSender, RelayPushNotification } from "../src/push-notifications.js";
+import { createRelayStateStore } from "../src/relay-state-store.js";
 import { createServerIdentity } from "../src/secure-transport.js";
 
 const execFileAsync = promisify(execFile);
@@ -1323,90 +1324,123 @@ describe("Agent Relay server routes", () => {
     expect(await sessions.getPushNotificationSubscription("phone-session")).toBeUndefined();
   });
 
-  it("observes app-server terminal turns and action requests without handling the request", async () => {
-    const sessions = await createTursoPairingSessionStore(":memory:");
-    await sessions.createSession("client-token", {
-      clientSessionId: "phone-session",
-      expiresAt: Date.now() + 60_000,
-    });
-    await sessions.upsertPushNotificationSubscription({
-      actionRequired: true,
-      clientSessionId: "phone-session",
-      expoPushToken: "ExponentPushToken[phone-token]",
-      platform: "ios",
-      turnTerminal: true,
-    });
-    const notificationHandlers = new Set<(notification: unknown) => void>();
-    const requestHandlers = new Set<(request: unknown) => void>();
-    const appServer = {
-      onNotification(handler: (notification: unknown) => void) {
-        notificationHandlers.add(handler);
-        return () => notificationHandlers.delete(handler);
-      },
-      onRequest(handler: (request: unknown) => void) {
-        requestHandlers.add(handler);
-        return () => requestHandlers.delete(handler);
-      },
-    };
-    const sent: RelayPushNotification[][] = [];
-    const sender: PushNotificationSender = {
-      async send(notifications) {
-        sent.push([...notifications]);
-        return { invalidExpoPushTokens: [] };
-      },
-    };
-    createApp({
-      appServer: appServer as never,
-      codex: createMockCodex(),
-      pairing: {
-        createClientToken: () => "unused-client-token",
-        hashClientToken: (token) => token,
-        sessions,
-        tokenTtlMs: 60_000,
-      },
-      pushNotificationSender: sender,
-    });
-
-    for (const handler of notificationHandlers) {
-      handler({
-        method: "turn/completed",
-        params: { status: "completed", threadId: "thread-1", turnId: "turn-1" },
+  it.each(["fallback", "projector"] as const)(
+    "observes app-server terminal turns and action requests through the %s push path",
+    async (pushPath) => {
+      const sessions = await createTursoPairingSessionStore(":memory:");
+      await sessions.createSession("client-token", {
+        clientSessionId: "phone-session",
+        expiresAt: Date.now() + 60_000,
       });
-      handler({
-        method: "turn/completed",
-        params: { status: "completed", threadId: "thread-1", turnId: "turn-1" },
+      await sessions.upsertPushNotificationSubscription({
+        actionRequired: true,
+        clientSessionId: "phone-session",
+        expoPushToken: "ExponentPushToken[phone-token]",
+        platform: "ios",
+        turnTerminal: true,
       });
-      handler({
-        method: "turn/completed",
-        params: { status: "cancelled", threadId: "thread-cancelled", turnId: "turn-2" },
-      });
-    }
-    for (const handler of requestHandlers) {
-      handler({
-        id: 7,
-        method: "item/tool/requestUserInput",
-        params: {
-          questions: [{ id: "scope", question: "What should Codex do next?" }],
-          threadId: "thread-1",
-          turnId: "turn-1",
+      const notificationHandlers = new Set<(notification: unknown) => void>();
+      const requestHandlers = new Set<(request: unknown) => void>();
+      const appServer = {
+        onNotification(handler: (notification: unknown) => void) {
+          notificationHandlers.add(handler);
+          return () => notificationHandlers.delete(handler);
         },
+        onRequest(handler: (request: unknown) => void) {
+          requestHandlers.add(handler);
+          return () => requestHandlers.delete(handler);
+        },
+      };
+      const sent: RelayPushNotification[][] = [];
+      const sender: PushNotificationSender = {
+        async send(notifications) {
+          sent.push([...notifications]);
+          return { invalidExpoPushTokens: [] };
+        },
+      };
+      createApp({
+        appServer: appServer as never,
+        codex: createMockCodex(),
+        pairing: {
+          createClientToken: () => "unused-client-token",
+          hashClientToken: (token) => token,
+          sessions,
+          tokenTtlMs: 60_000,
+        },
+        pushNotificationSender: sender,
+        relayStateStore:
+          pushPath === "projector" ? await createRelayStateStore(":memory:") : undefined,
       });
-    }
 
-    await waitUntil(() => expect(sent).toHaveLength(2));
-    expect(sent).toEqual([
-      [
-        expect.objectContaining({
-          data: { intent: "turn_terminal", threadId: "thread-1", turnId: "turn-1" },
-        }),
-      ],
-      [
-        expect.objectContaining({
-          data: { intent: "action_required", threadId: "thread-1", turnId: "turn-1" },
-        }),
-      ],
-    ]);
-  });
+      for (const handler of notificationHandlers) {
+        handler({
+          method: "item/completed",
+          params: {
+            item: {
+              receiverThreadIds: ["agent-thread-1"],
+              tool: "spawnAgent",
+              type: "collabAgentToolCall",
+            },
+            threadId: "thread-1",
+            turnId: "turn-1",
+          },
+        });
+        handler({
+          method: "turn/completed",
+          params: {
+            status: "completed",
+            threadId: "agent-thread-1",
+            turnId: "agent-turn-1",
+          },
+        });
+        handler({
+          method: "turn/completed",
+          params: {
+            status: "completed",
+            threadId: "agent-thread-1",
+            turnId: "agent-turn-1",
+          },
+        });
+        handler({
+          method: "turn/completed",
+          params: { status: "completed", threadId: "thread-1", turnId: "turn-1" },
+        });
+        handler({
+          method: "turn/completed",
+          params: { status: "completed", threadId: "thread-1", turnId: "turn-1" },
+        });
+        handler({
+          method: "turn/completed",
+          params: { status: "cancelled", threadId: "thread-cancelled", turnId: "turn-2" },
+        });
+      }
+      for (const handler of requestHandlers) {
+        handler({
+          id: 7,
+          method: "item/tool/requestUserInput",
+          params: {
+            questions: [{ id: "scope", question: "What should Codex do next?" }],
+            threadId: "thread-1",
+            turnId: "turn-1",
+          },
+        });
+      }
+
+      await waitUntil(() => expect(sent).toHaveLength(2));
+      expect(sent).toEqual([
+        [
+          expect.objectContaining({
+            data: { intent: "turn_terminal", threadId: "thread-1", turnId: "turn-1" },
+          }),
+        ],
+        [
+          expect.objectContaining({
+            data: { intent: "action_required", threadId: "thread-1", turnId: "turn-1" },
+          }),
+        ],
+      ]);
+    },
+  );
 
   it("rejects secure tokens when the in-process e2ee session is gone", async () => {
     const sessions = await createTursoPairingSessionStore(":memory:");
