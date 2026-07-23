@@ -4,7 +4,7 @@ import { join } from "node:path";
 
 import { afterEach, describe, expect, it } from "vitest";
 
-import { createRelayStateStore } from "../src/relay-state-store.js";
+import { createRelayStateStore, type RelayStateStoreOptions } from "../src/relay-state-store.js";
 
 const temporaryDirectories: string[] = [];
 
@@ -243,10 +243,81 @@ describe("relay state store", () => {
     expect(await store.latestSeq()).toBe(6);
     expect(await store.eventReplayWindow()).toEqual({ latestSeq: 6 });
   });
+
+  it("enforces event retention when the store opens and after new appends", async () => {
+    const path = await createTemporaryStorePath();
+    let currentTime = 10_000;
+    const seedStore = await createRelayStateStore(path, {
+      now: () => currentTime,
+      runtimeEventMaxRows: 10,
+      runtimeEventRetentionMs: 20_000,
+    });
+    for (const [index, createdAt] of [100, 6_000, 7_000, 8_000].entries()) {
+      await seedStore.appendEvent({
+        createdAt,
+        eventId: `retained-${index + 1}`,
+        payload: { index: index + 1 },
+        runtimeId: "runtime-1",
+        type: "probe",
+      });
+    }
+
+    const store = await createRelayStateStore(path, {
+      now: () => currentTime,
+      runtimeEventMaxRows: 3,
+      runtimeEventRetentionMs: 5_000,
+    });
+    expect((await store.listEventsAfter(0)).map((event) => event.eventId)).toEqual([
+      "retained-2",
+      "retained-3",
+      "retained-4",
+    ]);
+
+    await store.appendEvent({
+      createdAt: 10_000,
+      eventId: "retained-5",
+      payload: { index: 5 },
+      runtimeId: "runtime-1",
+      type: "probe",
+    });
+
+    expect((await store.listEventsAfter(0)).map((event) => event.eventId)).toEqual([
+      "retained-4",
+      "retained-5",
+    ]);
+    expect(await store.eventReplayWindow()).toEqual({ earliestSeq: 4, latestSeq: 5 });
+
+    currentTime = 16_000;
+    await store.appendEvent({
+      eventId: "retained-6",
+      payload: { index: 6 },
+      runtimeId: "runtime-1",
+      type: "probe",
+    });
+    expect((await store.listEventsAfter(0)).map((event) => event.eventId)).toEqual(["retained-6"]);
+
+    await expect(
+      store.appendEvent({
+        createdAt: 10_000,
+        eventId: "expired-explicit",
+        payload: { index: 7 },
+        runtimeId: "runtime-1",
+        type: "probe",
+      }),
+    ).rejects.toThrow("predates retention cutoff 11000");
+    expect((await store.listEventsAfter(0)).map((event) => event.eventId)).toEqual(["retained-6"]);
+  });
 });
 
-async function createTemporaryStore() {
+async function createTemporaryStore(options?: RelayStateStoreOptions) {
+  return createRelayStateStore(await createTemporaryStorePath(), {
+    now: () => 10_000,
+    ...options,
+  });
+}
+
+async function createTemporaryStorePath() {
   const directory = await mkdtemp(join(tmpdir(), "agent-relay-state-"));
   temporaryDirectories.push(directory);
-  return createRelayStateStore(join(directory, "relay-state.db"));
+  return join(directory, "relay-state.db");
 }

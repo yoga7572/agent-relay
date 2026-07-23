@@ -193,6 +193,12 @@ export type RuntimeEventPruneResult = {
   remaining: number;
 };
 
+export type RelayStateStoreOptions = {
+  now?: () => number;
+  runtimeEventMaxRows?: number;
+  runtimeEventRetentionMs?: number;
+};
+
 export type RelayStateStore = {
   appendEvent(input: RuntimeEventInput): Promise<RuntimeEvent>;
   compareAndSetQueuedInputStatus(
@@ -271,13 +277,25 @@ const desktopCanaryColumns = `
   created_at AS createdAt
 `;
 
-export async function createRelayStateStore(path: string): Promise<RelayStateStore> {
+export async function createRelayStateStore(
+  path: string,
+  options: RelayStateStoreOptions = {},
+): Promise<RelayStateStore> {
   if (path !== ":memory:") {
     await mkdir(dirname(path), { recursive: true });
   }
 
   const db = connect(path);
   const withWriteLock = createExclusiveLock();
+  const retainedEventMaxRows = normalizePositiveInteger(
+    options.runtimeEventMaxRows ?? runtimeEventMaxRows,
+    "runtimeEventMaxRows",
+  );
+  const retainedEventMaxAgeMs = normalizeNonNegativeInteger(
+    options.runtimeEventRetentionMs ?? runtimeEventRetentionMs,
+    "runtimeEventRetentionMs",
+  );
+  const now = options.now ?? Date.now;
   await db.exec(`
     PRAGMA journal_mode = WAL;
     PRAGMA busy_timeout = 5000;
@@ -417,18 +435,108 @@ export async function createRelayStateStore(path: string): Promise<RelayStateSto
     return (await eventReplayWindow(database)).latestSeq;
   }
 
+  async function deleteExpiredRuntimeEvents(database: StateQueryableDatabase, cutoff: number) {
+    const result = await database
+      .prepare("DELETE FROM runtime_events WHERE created_at < ?")
+      .run(cutoff);
+    return Number(result.rowsAffected);
+  }
+
+  async function runtimeEventCount(database: StateQueryableDatabase) {
+    const row = await database.prepare("SELECT COUNT(*) AS count FROM runtime_events").get();
+    return Number(row?.count ?? 0);
+  }
+
+  async function deleteOldestRuntimeEvents(database: StateQueryableDatabase, count: number) {
+    if (count <= 0) {
+      return 0;
+    }
+    const result = await database
+      .prepare(
+        `DELETE FROM runtime_events
+         WHERE seq IN (
+           SELECT seq
+           FROM runtime_events
+           ORDER BY seq ASC
+           LIMIT ?
+         )`,
+      )
+      .run(count);
+    return Number(result.rowsAffected);
+  }
+
+  async function pruneRuntimeEvents(
+    database: StateQueryableDatabase,
+    pruneOptions: Required<RuntimeEventPruneOptions>,
+  ): Promise<RuntimeEventPruneResult> {
+    let deleted = await deleteExpiredRuntimeEvents(
+      database,
+      pruneOptions.now - pruneOptions.maxAgeMs,
+    );
+    let remaining = await runtimeEventCount(database);
+    if (remaining > pruneOptions.maxEvents) {
+      const overflow = await deleteOldestRuntimeEvents(
+        database,
+        remaining - pruneOptions.maxEvents,
+      );
+      deleted += overflow;
+      remaining -= overflow;
+    }
+    return {
+      deleted,
+      latestSeq: await latestSeq(database),
+      remaining,
+    };
+  }
+
+  async function enforceRuntimeEventCapAfterAppend(
+    database: StateQueryableDatabase,
+    appendedSeq: number,
+  ) {
+    const earliest = await database.prepare("SELECT MIN(seq) AS seq FROM runtime_events").get();
+    const earliestSeq = Number(earliest?.seq ?? appendedSeq);
+    if (appendedSeq - earliestSeq + 1 <= retainedEventMaxRows) {
+      return;
+    }
+
+    const count = await runtimeEventCount(database);
+    if (count <= retainedEventMaxRows) {
+      return;
+    }
+
+    // Leave headroom so a hot delta stream does not scan and delete on every append.
+    const targetRows = Math.max(1, Math.floor(retainedEventMaxRows * 0.9));
+    await deleteOldestRuntimeEvents(database, count - targetRows);
+  }
+
+  const pruneOnOpen = db.transaction((transaction) =>
+    pruneRuntimeEvents(transaction, {
+      maxAgeMs: retainedEventMaxAgeMs,
+      maxEvents: retainedEventMaxRows,
+      now: now(),
+    }),
+  );
+  await withWriteLock(pruneOnOpen);
+
   return {
     async appendEvent(input) {
       assertNonEmpty(input.eventId, "eventId");
       assertNonEmpty(input.runtimeId, "runtimeId");
       assertNonEmpty(input.type, "type");
       const append = db.transaction(async (transaction) => {
+        const retentionNow = now();
+        const retentionCutoff = retentionNow - retainedEventMaxAgeMs;
+        await deleteExpiredRuntimeEvents(transaction, retentionCutoff);
+
         const existing = await getRuntimeEvent(input.eventId, transaction);
         if (existing) {
-          return existing;
+          return { event: existing, status: "persisted" } as const;
         }
 
-        const createdAt = input.createdAt ?? Date.now();
+        const createdAt = input.createdAt ?? retentionNow;
+        if (createdAt < retentionCutoff) {
+          return { createdAt, retentionCutoff, status: "expired" } as const;
+        }
         const occurredAt = input.occurredAt ?? createdAt;
         await transaction
           .prepare(
@@ -463,9 +571,16 @@ export async function createRelayStateStore(path: string): Promise<RelayStateSto
         if (!event) {
           throw new Error(`Failed to persist runtime event ${input.eventId}`);
         }
-        return event;
+        await enforceRuntimeEventCapAfterAppend(transaction, event.seq);
+        return { event, status: "persisted" } as const;
       });
-      return withWriteLock(append);
+      const result = await withWriteLock(append);
+      if (result.status === "expired") {
+        throw new Error(
+          `Runtime event ${input.eventId} createdAt ${result.createdAt} predates retention cutoff ${result.retentionCutoff}`,
+        );
+      }
+      return result.event;
     },
 
     async compareAndSetQueuedInputStatus(inputId, expectedStatus, patch, now = Date.now()) {
@@ -695,42 +810,9 @@ export async function createRelayStateStore(path: string): Promise<RelayStateSto
         options.maxEvents ?? runtimeEventMaxRows,
         "maxEvents",
       );
-      const prune = db.transaction(async (transaction) => {
-        let deleted = 0;
-        const expired = await transaction
-          .prepare("DELETE FROM runtime_events WHERE created_at < ?")
-          .run(now - maxAgeMs);
-        deleted += Number(expired.rowsAffected);
-
-        if (maxEvents === 0) {
-          const overflow = await transaction.prepare("DELETE FROM runtime_events").run();
-          deleted += Number(overflow.rowsAffected);
-        } else {
-          const boundary = await transaction
-            .prepare(
-              `SELECT seq
-               FROM runtime_events
-               ORDER BY seq DESC
-               LIMIT 1 OFFSET ?`,
-            )
-            .get(maxEvents - 1);
-          if (boundary) {
-            const overflow = await transaction
-              .prepare("DELETE FROM runtime_events WHERE seq < ?")
-              .run(Number(boundary.seq));
-            deleted += Number(overflow.rowsAffected);
-          }
-        }
-
-        const remainingRow = await transaction
-          .prepare("SELECT COUNT(*) AS count FROM runtime_events")
-          .get();
-        return {
-          deleted,
-          latestSeq: await latestSeq(transaction),
-          remaining: Number(remainingRow?.count ?? 0),
-        };
-      });
+      const prune = db.transaction((transaction) =>
+        pruneRuntimeEvents(transaction, { maxAgeMs, maxEvents, now }),
+      );
       return withWriteLock(prune);
     },
 
@@ -977,6 +1059,13 @@ function normalizeLimit(value: number | undefined, fallback: number, maximum: nu
 function normalizeNonNegativeInteger(value: number, name: string) {
   if (!Number.isSafeInteger(value) || value < 0) {
     throw new Error(`${name} must be a non-negative safe integer`);
+  }
+  return value;
+}
+
+function normalizePositiveInteger(value: number, name: string) {
+  if (!Number.isSafeInteger(value) || value <= 0) {
+    throw new Error(`${name} must be a positive safe integer`);
   }
   return value;
 }
