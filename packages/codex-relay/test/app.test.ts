@@ -5832,11 +5832,9 @@ describe("Agent Relay server routes", () => {
       acceptedAs: "queued",
       queueLength: 1,
       thread: {
-        approvalPolicy: "never",
-        model: "gpt-5.5",
-        reasoningEffort: "high",
-        runtimeMode: "auto",
-        sandboxMode: "danger-full-access",
+        approvalPolicy: "on-request",
+        runtimeMode: "default",
+        sandboxMode: "workspace-write",
       },
       input: {
         attachments: [attachment],
@@ -5862,10 +5860,10 @@ describe("Agent Relay server routes", () => {
     expect(startTurn).toHaveBeenNthCalledWith(
       2,
       expect.objectContaining({
-        approvalPolicy: "never",
-        effort: "high",
-        model: "gpt-5.5",
-        sandboxPolicy: { type: "dangerFullAccess" },
+        approvalPolicy: undefined,
+        effort: undefined,
+        model: undefined,
+        sandboxPolicy: undefined,
         threadId: "app-thread-queue",
         input: [
           { type: "text", text: "Run after first", text_elements: [] },

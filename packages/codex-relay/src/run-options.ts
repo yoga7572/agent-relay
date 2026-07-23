@@ -12,7 +12,6 @@ import {
   type RuntimeMode,
   type RuntimePreferences,
   type ThreadCollaborationMode,
-  type ThreadSummary,
 } from "./api-schema.js";
 import type { AppServerTurnStartParams, AppServerUserInput } from "./app-server.js";
 import { attachmentReferenceLabel, defaultCodexModel } from "./app-server-mapping.js";
@@ -196,11 +195,11 @@ export function withRuntimePreferences<T extends RuntimeOptionSubset>(
   };
 }
 
-export function inheritSharedThreadSettings<T extends RuntimeOptionSubset>(
+export function inheritExistingAppServerThreadSettings<T extends RuntimeOptionSubset>(
   options: T,
-  thread: Pick<ThreadSummary, "runtimeOwner"> | undefined,
+  appServerThread: boolean,
 ): T {
-  if (thread?.runtimeOwner !== "desktop" && thread?.runtimeOwner !== "shared") {
+  if (!appServerThread) {
     return options;
   }
   return {

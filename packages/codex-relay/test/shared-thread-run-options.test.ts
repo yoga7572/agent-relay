@@ -6,21 +6,24 @@ import type {
   AppServerTurnStartParams,
 } from "../src/app-server.js";
 import { startAppServerTurn } from "../src/app-server-runs.js";
-import { inheritSharedThreadSettings, withRuntimePreferences } from "../src/run-options.js";
+import {
+  inheritExistingAppServerThreadSettings,
+  withRuntimePreferences,
+} from "../src/run-options.js";
 import type { RuntimeOptionSubset } from "../src/thread-store.js";
 
-describe("shared Desktop thread run options", () => {
-  it("strips mobile workspace overrides from shared Desktop tasks", () => {
+describe("existing app-server thread run options", () => {
+  it("strips mobile workspace overrides from every existing app-server task", () => {
     const request: RuntimeOptionSubset & { prompt: string } = {
       collaborationMode: "default",
       prompt: "Continue",
     };
-    const options = inheritSharedThreadSettings(
+    const options = inheritExistingAppServerThreadSettings(
       withRuntimePreferences(
         { model: "workspace-model", reasoningEffort: "medium", runtimeMode: "auto" },
         request,
       ),
-      { runtimeOwner: "shared" },
+      true,
     );
 
     expect(options).toMatchObject({ inheritThreadSettings: true, prompt: "Continue" });
@@ -30,7 +33,26 @@ describe("shared Desktop thread run options", () => {
     expect(options.collaborationMode).toBeUndefined();
   });
 
-  it("omits sticky app-server settings when starting a shared Desktop turn", async () => {
+  it("keeps runtime preferences for a legacy SDK task without app-server", () => {
+    const request: RuntimeOptionSubset & { prompt: string } = { prompt: "Continue" };
+    const options = inheritExistingAppServerThreadSettings(
+      withRuntimePreferences(
+        { model: "workspace-model", reasoningEffort: "medium", runtimeMode: "auto" },
+        request,
+      ),
+      false,
+    );
+
+    expect(options).toMatchObject({
+      model: "workspace-model",
+      prompt: "Continue",
+      reasoningEffort: "medium",
+      runtimeMode: "auto",
+    });
+    expect(options.inheritThreadSettings).toBeUndefined();
+  });
+
+  it("omits sticky settings when continuing an existing app-server task", async () => {
     const startTurn = vi.fn<(params: AppServerTurnStartParams) => Promise<AppServerTurn>>(
       async () => ({
         id: "turn-1",

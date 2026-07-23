@@ -305,7 +305,7 @@ import {
   buildThreadOptions,
   collaborationModeTemplates,
   hasExplicitRunOptions,
-  inheritSharedThreadSettings,
+  inheritExistingAppServerThreadSettings,
   promptForCollaborationMode,
   promptWithAttachmentReferences,
   promptWithAttachments,
@@ -526,6 +526,7 @@ export function createApp(options: AppOptions = {}) {
   const approvalClaims = createApprovalClaims();
   const threadPresence = createThreadPresenceStore();
   const queuedInputsByThreadId = new Map<string, QueuedThreadInput[]>();
+  const pendingRelayAppServerThreadIds = new Set<string>();
   const workspaceTerminalSessions = new Map<string, WorkspaceTerminalSession>();
   const activeAppServerTurnIdsByThreadId = new Map<string, string>();
   const appServerHistoryLoadsByThreadId = new Map<string, Promise<void>>();
@@ -868,9 +869,9 @@ export function createApp(options: AppOptions = {}) {
       throw new Error(`Queued input ${input.inputId} has an invalid payload.`);
     }
     const workspace = input.payload.workspacePath;
-    const parsed = inheritSharedThreadSettings(
+    const parsed = inheritExistingAppServerThreadSettings(
       StreamThreadRunRequestSchema.parse(input.payload),
-      threads.get(input.threadId),
+      true,
     );
     if (!parsed.prompt || typeof workspace !== "string" || !workspace) {
       throw new Error(`Queued input ${input.inputId} is missing prompt or workspacePath.`);
@@ -4899,6 +4900,9 @@ export function createApp(options: AppOptions = {}) {
       threads.get(threadId)!,
       relaySyncRuntimeMode === "shared_live" ? "shared" : "relay",
     );
+    if (appServer && !runOptions.prompt) {
+      pendingRelayAppServerThreadIds.add(threadId);
+    }
 
     const skills = runOptions.skills ?? [];
     const prompt = runOptions.prompt;
@@ -5017,9 +5021,9 @@ export function createApp(options: AppOptions = {}) {
       );
     }
 
-    const runOptions = inheritSharedThreadSettings(
+    const runOptions = inheritExistingAppServerThreadSettings(
       withRuntimePreferences(await preferences.read(knownThread.cwd ?? workspacePath), parsed.data),
-      knownThread,
+      Boolean(appServer) && !pendingRelayAppServerThreadIds.has(threadId),
     );
     const skills = runOptions.skills ?? [];
     const prompt = runOptions.prompt;
@@ -5035,6 +5039,9 @@ export function createApp(options: AppOptions = {}) {
       skills,
       threads,
     });
+    if (response.status === 200) {
+      pendingRelayAppServerThreadIds.delete(threadId);
+    }
 
     return secureJson(
       c,
@@ -5102,9 +5109,9 @@ export function createApp(options: AppOptions = {}) {
         409,
       );
     }
-    const runOptions = inheritSharedThreadSettings(
+    const runOptions = inheritExistingAppServerThreadSettings(
       withRuntimePreferences(await preferences.read(knownThread.cwd ?? workspacePath), parsed.data),
-      knownThread,
+      true,
     );
     const skills = runOptions.skills ?? [];
     const prompt = runOptions.prompt;
@@ -5867,9 +5874,9 @@ export function createApp(options: AppOptions = {}) {
       );
     }
 
-    const runOptions = inheritSharedThreadSettings(
+    const runOptions = inheritExistingAppServerThreadSettings(
       withRuntimePreferences(await preferences.read(knownThread.cwd ?? workspacePath), parsed.data),
-      knownThread,
+      Boolean(appServer) && !pendingRelayAppServerThreadIds.has(threadId),
     );
     relayDebugLog("thread.stream.accepted", {
       hasPrompt: Boolean(runOptions.prompt),
@@ -6203,6 +6210,7 @@ export function createApp(options: AppOptions = {}) {
             workspacePath: knownThread.cwd ?? workspacePath,
           })
             .then(async (run) => {
+              pendingRelayAppServerThreadIds.delete(threadId);
               closeProjectedClient = run.detachClient;
               if (clientClosed) {
                 run.detachClient();
@@ -6273,10 +6281,14 @@ export function createApp(options: AppOptions = {}) {
           threadOptions: { ...threadOptions, workingDirectory: knownThread.cwd ?? workspacePath },
           runOptions,
           threads,
-        }).finally(() => {
-          relayDebugLog("thread.stream.finished", { mode: "run", threadId });
-          closeClientStream("run-finished");
-        });
+        })
+          .then(() => {
+            pendingRelayAppServerThreadIds.delete(threadId);
+          })
+          .finally(() => {
+            relayDebugLog("thread.stream.finished", { mode: "run", threadId });
+            closeClientStream("run-finished");
+          });
       },
       cancel(reason) {
         closeClientStream(reason);
