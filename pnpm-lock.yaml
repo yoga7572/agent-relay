@@ -7,6 +7,11 @@ settings:
 overrides:
   '@libsql/isomorphic-ws>ws': 8.21.0
 
+patchedDependencies:
+  '@hot-updater/react-native@0.32.0':
+    hash: 41af31ee40799abcd8fcc4134ccbe412f69d415c55f23e7a722c36c782a24161
+    path: patches/@hot-updater__react-native@0.32.0.patch
+
 importers:
 
   .:
@@ -46,7 +51,7 @@ importers:
         version: 5.2.13(@types/react@19.2.14)(react-native-gesture-handler@2.31.2(react-native@0.85.3(@babel/core@7.29.0)(@react-native/metro-config@0.85.3(@babel/core@7.29.0))(@types/react@19.2.14)(react@19.2.3))(react@19.2.3))(react-native-reanimated@4.3.1(react-native-worklets@0.8.3(@babel/core@7.29.0)(@react-native/metro-config@0.85.3(@babel/core@7.29.0))(react-native@0.85.3(@babel/core@7.29.0)(@react-native/metro-config@0.85.3(@babel/core@7.29.0))(@types/react@19.2.14)(react@19.2.3))(react@19.2.3))(react-native@0.85.3(@babel/core@7.29.0)(@react-native/metro-config@0.85.3(@babel/core@7.29.0))(@types/react@19.2.14)(react@19.2.3))(react@19.2.3))(react-native@0.85.3(@babel/core@7.29.0)(@react-native/metro-config@0.85.3(@babel/core@7.29.0))(@types/react@19.2.14)(react@19.2.3))(react@19.2.3)
       '@hot-updater/react-native':
         specifier: 0.32.0
-        version: 0.32.0(@emnapi/core@1.10.0)(@emnapi/runtime@1.10.0)(expo@56.0.9)(hot-updater@0.35.2(@emnapi/core@1.10.0)(@emnapi/runtime@1.10.0)(@expo/fingerprint@0.19.4)(@hot-updater/cloudflare@0.35.2(@emnapi/core@1.10.0)(@emnapi/runtime@1.10.0)))(react-native@0.85.3(@babel/core@7.29.0)(@react-native/metro-config@0.85.3(@babel/core@7.29.0))(@types/react@19.2.14)(react@19.2.3))(react@19.2.3)
+        version: 0.32.0(patch_hash=41af31ee40799abcd8fcc4134ccbe412f69d415c55f23e7a722c36c782a24161)(@emnapi/core@1.10.0)(@emnapi/runtime@1.10.0)(expo@56.0.9)(hot-updater@0.35.2(@emnapi/core@1.10.0)(@emnapi/runtime@1.10.0)(@expo/fingerprint@0.19.4)(@hot-updater/cloudflare@0.35.2(@emnapi/core@1.10.0)(@emnapi/runtime@1.10.0)))(react-native@0.85.3(@babel/core@7.29.0)(@react-native/metro-config@0.85.3(@babel/core@7.29.0))(@types/react@19.2.14)(react@19.2.3))(react@19.2.3)
       '@legendapp/list':
         specifier: 3.0.0
         version: 3.0.0(react-dom@19.2.3(react@19.2.3))(react-native@0.85.3(@babel/core@7.29.0)(@react-native/metro-config@0.85.3(@babel/core@7.29.0))(@types/react@19.2.14)(react@19.2.3))(react@19.2.3)
@@ -9678,7 +9683,7 @@ snapshots:
       mime: 4.1.0
       semver: 7.7.4
 
-  '@hot-updater/react-native@0.32.0(@emnapi/core@1.10.0)(@emnapi/runtime@1.10.0)(expo@56.0.9)(hot-updater@0.35.2(@emnapi/core@1.10.0)(@emnapi/runtime@1.10.0)(@expo/fingerprint@0.19.4)(@hot-updater/cloudflare@0.35.2(@emnapi/core@1.10.0)(@emnapi/runtime@1.10.0)))(react-native@0.85.3(@babel/core@7.29.0)(@react-native/metro-config@0.85.3(@babel/core@7.29.0))(@types/react@19.2.14)(react@19.2.3))(react@19.2.3)':
+  '@hot-updater/react-native@0.32.0(patch_hash=41af31ee40799abcd8fcc4134ccbe412f69d415c55f23e7a722c36c782a24161)(@emnapi/core@1.10.0)(@emnapi/runtime@1.10.0)(expo@56.0.9)(hot-updater@0.35.2(@emnapi/core@1.10.0)(@emnapi/runtime@1.10.0)(@expo/fingerprint@0.19.4)(@hot-updater/cloudflare@0.35.2(@emnapi/core@1.10.0)(@emnapi/runtime@1.10.0)))(react-native@0.85.3(@babel/core@7.29.0)(@react-native/metro-config@0.85.3(@babel/core@7.29.0))(@types/react@19.2.14)(react@19.2.3))(react@19.2.3)':
     dependencies:
       '@hot-updater/cli-tools': 0.32.0(@emnapi/core@1.10.0)(@emnapi/runtime@1.10.0)
       '@hot-updater/core': 0.32.0

@@ -1,0 +1,50 @@
+diff --git a/ios/HotUpdater/Internal/HotUpdaterImpl.swift b/ios/HotUpdater/Internal/HotUpdaterImpl.swift
+index 859b34d75d449865ffa9d0458d8e21e5f3de9709..27e3c99bd09fadb6eed19c6d1f90eb296180189d 100644
+--- a/ios/HotUpdater/Internal/HotUpdaterImpl.swift
++++ b/ios/HotUpdater/Internal/HotUpdaterImpl.swift
+@@ -557,17 +557,39 @@ final class HotUpdaterRecoveryManager: NSObject {
+         previousUncaughtExceptionHandler = NSGetUncaughtExceptionHandler()
+ 
+         RCTSetFatalHandler { [weak self] error in
+-            self?.writeCrashMarker()
+-            if self?.requestRecoveryReloadIfNeeded() != true {
+-                self?.previousFatalHandler?(error)
++            guard let self else {
++                RCTSetFatalHandler(nil)
++                RCTFatal(error)
++                return
++            }
++            self.writeCrashMarker()
++            if self.requestRecoveryReloadIfNeeded() {
++                return
++            }
++            if let previousFatalHandler = self.previousFatalHandler {
++                previousFatalHandler(error)
++                return
+             }
++            RCTSetFatalHandler(nil)
++            RCTFatal(error)
+         }
+ 
+         RCTSetFatalExceptionHandler { [weak self] exception in
+-            self?.writeCrashMarker()
+-            if self?.requestRecoveryReloadIfNeeded() != true {
+-                self?.previousFatalExceptionHandler?(exception)
++            guard let self else {
++                RCTSetFatalExceptionHandler(nil)
++                RCTFatalException(exception)
++                return
++            }
++            self.writeCrashMarker()
++            if self.requestRecoveryReloadIfNeeded() {
++                return
++            }
++            if let previousFatalExceptionHandler = self.previousFatalExceptionHandler {
++                previousFatalExceptionHandler(exception)
++                return
+             }
++            RCTSetFatalExceptionHandler(nil)
++            RCTFatalException(exception)
+         }
+ 
+         NSSetUncaughtExceptionHandler(hotUpdaterUncaughtExceptionHandler)

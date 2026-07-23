@@ -15,3 +15,6 @@ minimumReleaseAge: 0
 
 overrides:
   "@libsql/isomorphic-ws>ws": 8.21.0
+
+patchedDependencies:
+  "@hot-updater/react-native@0.32.0": patches/@hot-updater__react-native@0.32.0.patch
