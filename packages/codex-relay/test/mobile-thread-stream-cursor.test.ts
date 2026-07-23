@@ -13,10 +13,10 @@ describe("mobile thread stream cursor", () => {
       threadId: "thread-a",
     });
     expect(
-      cursor.decide({ eventId: "event-11", runtimeId: "runtime-a", seq: 11, threadId: "thread-a" }),
+      cursor.commit({ eventId: "event-11", runtimeId: "runtime-a", seq: 11, threadId: "thread-a" }),
     ).toEqual({ apply: true, lastSeq: 11, reason: "accepted" });
     expect(
-      cursor.decide({
+      cursor.commit({
         eventId: "event-11-copy",
         runtimeId: "runtime-a",
         seq: 11,
@@ -25,27 +25,43 @@ describe("mobile thread stream cursor", () => {
     ).toEqual({ apply: false, lastSeq: 11, reason: "duplicate-sequence" });
   });
 
+  it("does not advance until a successfully reduced event is committed", () => {
+    const cursor = createThreadStreamCursorStore();
+    cursor.seed({ runtimeId: "runtime-a", snapshotSeq: 10, threadId: "thread-a" });
+    const event = {
+      eventId: "event-11",
+      runtimeId: "runtime-a",
+      seq: 11,
+      threadId: "thread-a",
+    };
+
+    expect(cursor.decide(event)).toEqual({ apply: true, lastSeq: 11, reason: "accepted" });
+    expect(cursor.get("thread-a")?.lastSeq).toBe(10);
+    expect(cursor.commit(event)).toEqual({ apply: true, lastSeq: 11, reason: "accepted" });
+    expect(cursor.get("thread-a")?.lastSeq).toBe(11);
+  });
+
   it("deduplicates event ids even when an event has no sequence", () => {
     const cursor = createThreadStreamCursorStore();
     cursor.seed({ runtimeId: "runtime-a", snapshotSeq: 3, threadId: "thread-a" });
 
     expect(
-      cursor.decide({ eventId: "presence-1", runtimeId: "runtime-a", threadId: "thread-a" }),
+      cursor.commit({ eventId: "presence-1", runtimeId: "runtime-a", threadId: "thread-a" }),
     ).toEqual({ apply: true, lastSeq: 3, reason: "accepted" });
     expect(
-      cursor.decide({ eventId: "presence-1", runtimeId: "runtime-a", threadId: "thread-a" }),
+      cursor.commit({ eventId: "presence-1", runtimeId: "runtime-a", threadId: "thread-a" }),
     ).toEqual({ apply: false, lastSeq: 3, reason: "duplicate-event" });
 
     expect(
-      cursor.decide({
+      cursor.commit({
         eventId: "presence-1",
         runtimeId: "runtime-a",
         seq: 4,
         threadId: "thread-a",
       }),
-    ).toEqual({ apply: false, lastSeq: 4, reason: "duplicate-event" });
+    ).toEqual({ apply: false, lastSeq: 3, reason: "duplicate-event" });
     expect(
-      cursor.decide({ eventId: "event-5", runtimeId: "runtime-a", seq: 5, threadId: "thread-a" }),
+      cursor.commit({ eventId: "event-5", runtimeId: "runtime-a", seq: 5, threadId: "thread-a" }),
     ).toEqual({ apply: true, lastSeq: 5, reason: "accepted" });
   });
 
@@ -54,17 +70,17 @@ describe("mobile thread stream cursor", () => {
     cursor.seed({ runtimeId: "runtime-a", snapshotSeq: 20, threadId: "thread-a" });
 
     expect(
-      cursor.decide({ eventId: "event-23", runtimeId: "runtime-a", seq: 23, threadId: "thread-a" }),
+      cursor.commit({ eventId: "event-23", runtimeId: "runtime-a", seq: 23, threadId: "thread-a" }),
     ).toEqual({ apply: true, lastSeq: 23, reason: "accepted" });
     expect(
-      cursor.decide({ eventId: "event-21", runtimeId: "runtime-a", seq: 21, threadId: "thread-a" }),
+      cursor.commit({ eventId: "event-21", runtimeId: "runtime-a", seq: 21, threadId: "thread-a" }),
     ).toEqual({ apply: false, lastSeq: 23, reason: "duplicate-sequence" });
   });
 
   it("does not regress when a same-runtime snapshot is older", () => {
     const cursor = createThreadStreamCursorStore();
     cursor.seed({ runtimeId: "runtime-a", snapshotSeq: 8, threadId: "thread-a" });
-    cursor.decide({ runtimeId: "runtime-a", seq: 9, threadId: "thread-a" });
+    cursor.commit({ runtimeId: "runtime-a", seq: 9, threadId: "thread-a" });
 
     expect(cursor.seed({ runtimeId: "runtime-a", snapshotSeq: 4, threadId: "thread-a" })).toEqual({
       lastSeq: 9,
@@ -77,7 +93,7 @@ describe("mobile thread stream cursor", () => {
   it("resets safely from an authoritative snapshot when the runtime changes", () => {
     const cursor = createThreadStreamCursorStore();
     cursor.seed({ runtimeId: "runtime-old", snapshotSeq: 40, threadId: "thread-a" });
-    cursor.decide({
+    cursor.commit({
       eventId: "reused-id",
       runtimeId: "runtime-old",
       seq: 41,
@@ -93,7 +109,7 @@ describe("mobile thread stream cursor", () => {
       },
     );
     expect(
-      cursor.decide({
+      cursor.commit({
         eventId: "reused-id",
         runtimeId: "runtime-new",
         seq: 1,
@@ -102,7 +118,7 @@ describe("mobile thread stream cursor", () => {
     ).toEqual({ apply: true, lastSeq: 1, reason: "accepted" });
 
     expect(
-      cursor.decide({
+      cursor.commit({
         eventId: "late-old",
         runtimeId: "runtime-old",
         seq: 42,
@@ -110,7 +126,7 @@ describe("mobile thread stream cursor", () => {
       }),
     ).toEqual({ apply: false, lastSeq: 1, reason: "runtime-mismatch" });
     expect(
-      cursor.decide({ eventId: "event-2", runtimeId: "runtime-new", seq: 2, threadId: "thread-a" }),
+      cursor.commit({ eventId: "event-2", runtimeId: "runtime-new", seq: 2, threadId: "thread-a" }),
     ).toEqual({ apply: true, lastSeq: 2, reason: "accepted" });
   });
 
@@ -119,11 +135,11 @@ describe("mobile thread stream cursor", () => {
     cursor.seed({ runtimeId: "runtime-a", snapshotSeq: 2, threadId: "thread-a" });
     cursor.seed({ runtimeId: "runtime-a", snapshotSeq: 7, threadId: "thread-b" });
 
-    expect(cursor.decide({ runtimeId: "runtime-a", seq: 3, threadId: "thread-a" }).apply).toBe(
+    expect(cursor.commit({ runtimeId: "runtime-a", seq: 3, threadId: "thread-a" }).apply).toBe(
       true,
     );
     expect(cursor.get("thread-b")?.lastSeq).toBe(7);
-    expect(cursor.decide({ runtimeId: "runtime-a", seq: 1, threadId: "thread-c" })).toEqual({
+    expect(cursor.commit({ runtimeId: "runtime-a", seq: 1, threadId: "thread-c" })).toEqual({
       apply: false,
       reason: "unseeded",
     });

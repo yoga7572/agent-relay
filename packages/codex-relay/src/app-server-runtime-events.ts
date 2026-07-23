@@ -652,6 +652,7 @@ function projectReasoningDelta(
   const existingPart = parts.get(partKey);
   const separator = existingPart === undefined && ensured.message.content ? "\n\n" : "";
   const emittedDelta = `${separator}${delta}`;
+  const offset = ensured.message.content.length;
   parts.set(partKey, `${existingPart ?? ""}${delta}`);
 
   const message = updateMessage(state.messagesByThreadId, threadId, itemId, {
@@ -680,7 +681,7 @@ function projectReasoningDelta(
     runtimeEventDraft(
       state,
       sourceEventId,
-      { type: "thread.message.delta", delta: emittedDelta, messageId: itemId, threadId },
+      { type: "thread.message.delta", delta: emittedDelta, messageId: itemId, offset, threadId },
       {
         identity: { content: message.content, ordinal, partIndex, partKind },
         itemId,
@@ -757,7 +758,13 @@ function projectAgentMessageDelta(
     runtimeEventDraft(
       state,
       sourceEventId,
-      { type: "thread.message.delta", delta: normalizedDelta, messageId: itemId, threadId },
+      {
+        type: "thread.message.delta",
+        delta: normalizedDelta,
+        messageId: itemId,
+        offset: existingContent.length,
+        threadId,
+      },
       { identity: { content: message.content, ordinal }, itemId, threadId, turnId },
     ),
   );

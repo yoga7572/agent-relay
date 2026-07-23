@@ -37,6 +37,64 @@ type CursorEntry = ThreadStreamCursorSnapshot & {
 export function createThreadStreamCursorStore() {
   const cursors = new Map<string, CursorEntry>();
 
+  function decide(event: ThreadStreamEventIdentity): ThreadStreamCursorDecision {
+    assertIdentifier(event.threadId, "threadId");
+    assertIdentifier(event.runtimeId, "runtimeId");
+    if (event.seq !== undefined && event.seq !== null) {
+      assertSequence(event.seq, "seq");
+    }
+
+    const current = cursors.get(event.threadId);
+    if (!current) {
+      return { apply: false, reason: "unseeded" };
+    }
+    if (current.runtimeId !== event.runtimeId) {
+      return {
+        apply: false,
+        lastSeq: current.lastSeq,
+        reason: "runtime-mismatch",
+      };
+    }
+
+    const eventId = event.eventId || undefined;
+    const duplicateEvent = eventId ? current.seenEventIds.has(eventId) : false;
+    if (duplicateEvent) {
+      return {
+        apply: false,
+        lastSeq: current.lastSeq,
+        reason: "duplicate-event",
+      };
+    }
+    if (event.seq !== undefined && event.seq !== null && event.seq <= current.lastSeq) {
+      return {
+        apply: false,
+        lastSeq: current.lastSeq,
+        reason: "duplicate-sequence",
+      };
+    }
+    return {
+      apply: true,
+      lastSeq: event.seq ?? current.lastSeq,
+      reason: eventId || event.seq !== undefined ? "accepted" : "untracked",
+    };
+  }
+
+  function commit(event: ThreadStreamEventIdentity): ThreadStreamCursorDecision {
+    const decision = decide(event);
+    if (!decision.apply) {
+      return decision;
+    }
+
+    const current = cursors.get(event.threadId)!;
+    if (event.seq !== undefined && event.seq !== null) {
+      current.lastSeq = event.seq;
+    }
+    if (event.eventId) {
+      current.seenEventIds.add(event.eventId);
+    }
+    return { ...decision, lastSeq: current.lastSeq };
+  }
+
   return {
     seed(seed: ThreadStreamCursorSeed) {
       assertIdentifier(seed.threadId, "threadId");
@@ -61,65 +119,8 @@ export function createThreadStreamCursorStore() {
       return snapshot(current);
     },
 
-    decide(event: ThreadStreamEventIdentity): ThreadStreamCursorDecision {
-      assertIdentifier(event.threadId, "threadId");
-      assertIdentifier(event.runtimeId, "runtimeId");
-      if (event.seq !== undefined && event.seq !== null) {
-        assertSequence(event.seq, "seq");
-      }
-
-      const current = cursors.get(event.threadId);
-      if (!current) {
-        return { apply: false, reason: "unseeded" };
-      }
-      if (current.runtimeId !== event.runtimeId) {
-        return {
-          apply: false,
-          lastSeq: current.lastSeq,
-          reason: "runtime-mismatch",
-        };
-      }
-
-      const eventId = event.eventId || undefined;
-      const duplicateEvent = eventId ? current.seenEventIds.has(eventId) : false;
-
-      if (event.seq !== undefined && event.seq !== null) {
-        if (event.seq <= current.lastSeq) {
-          return {
-            apply: false,
-            lastSeq: current.lastSeq,
-            reason: duplicateEvent ? "duplicate-event" : "duplicate-sequence",
-          };
-        }
-
-        current.lastSeq = event.seq;
-        if (duplicateEvent) {
-          return {
-            apply: false,
-            lastSeq: current.lastSeq,
-            reason: "duplicate-event",
-          };
-        }
-        if (eventId) {
-          current.seenEventIds.add(eventId);
-        }
-        return { apply: true, lastSeq: current.lastSeq, reason: "accepted" };
-      }
-
-      if (eventId) {
-        if (duplicateEvent) {
-          return {
-            apply: false,
-            lastSeq: current.lastSeq,
-            reason: "duplicate-event",
-          };
-        }
-        current.seenEventIds.add(eventId);
-        return { apply: true, lastSeq: current.lastSeq, reason: "accepted" };
-      }
-
-      return { apply: true, lastSeq: current.lastSeq, reason: "untracked" };
-    },
+    commit,
+    decide,
 
     get(threadId: string) {
       const current = cursors.get(threadId);

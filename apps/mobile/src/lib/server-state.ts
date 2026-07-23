@@ -59,6 +59,7 @@ import {
   mergeThreadDetailState,
   upsertMessage,
 } from "./server-state-messages";
+import { mergeThreadStreamDelta } from "./thread-stream-delta";
 
 const rootKey = "codex-relay-server-state";
 const persistableServerStateScopes = new Set(["models", "status", "threads"]);
@@ -620,39 +621,47 @@ export function restoreOptimisticSteerQueuedInputState(
 export function applyStreamEventToServerState(
   queryClient: QueryClient,
   event: StreamThreadRunEvent,
-) {
+  options: { preserveExistingCreated?: boolean } = {},
+): "applied" | "conflict" | "covered" | "ignored" | "missing" {
   switch (event.type) {
     case "thread.message.created":
       upsertThreadState(queryClient, event.thread);
-      upsertMessageState(queryClient, event.thread, event.message);
-      return;
+      upsertMessageState(queryClient, event.thread, event.message, options.preserveExistingCreated);
+      return "applied" as const;
     case "thread.message.delta":
-      appendMessageDeltaState(queryClient, event.threadId, event.messageId, event.delta);
-      return;
+      return appendMessageDeltaState(
+        queryClient,
+        event.threadId,
+        event.messageId,
+        event.delta,
+        event.offset,
+      );
+    case "thread.sync.attached":
+      return "ignored" as const;
     case "thread.message.completed":
       upsertThreadState(queryClient, event.thread);
       upsertMessageState(queryClient, event.thread, event.message);
-      return;
+      return "applied" as const;
     case "thread.state.changed":
       upsertThreadState(queryClient, event.thread);
-      return;
+      return "applied" as const;
     case "thread.goal.updated":
       upsertThreadState(queryClient, event.thread);
-      return;
+      return "applied" as const;
     case "thread.error":
       if (event.thread) {
         upsertThreadState(queryClient, event.thread);
       }
-      return;
+      return "applied" as const;
     case "thread.preview_target.detected":
-      return;
+      return "applied" as const;
     case "thread.input_request.created":
       upsertThreadState(queryClient, event.thread);
       upsertPendingInputRequestState(queryClient, event.request);
-      return;
+      return "applied" as const;
     case "thread.input_request.resolved":
       removePendingInputRequestState(queryClient, event.threadId, event.requestId);
-      return;
+      return "applied" as const;
   }
 }
 
@@ -689,12 +698,23 @@ function upsertPendingInputRequestState(
   );
 }
 
-function upsertMessageState(queryClient: QueryClient, thread: ThreadSummary, message: ChatMessage) {
-  queryClient.setQueryData<ThreadDetailResponse>(serverStateKeys.thread(thread.id), (current) => ({
-    thread,
-    messages: upsertMessage(current?.messages ?? [], message),
-    pendingInputRequests: current?.pendingInputRequests ?? [],
-  }));
+function upsertMessageState(
+  queryClient: QueryClient,
+  thread: ThreadSummary,
+  message: ChatMessage,
+  preserveExisting = false,
+) {
+  queryClient.setQueryData<ThreadDetailResponse>(serverStateKeys.thread(thread.id), (current) => {
+    const existing = current?.messages.find((candidate) => candidate.id === message.id);
+    return {
+      thread,
+      messages:
+        preserveExisting && existing
+          ? (current?.messages ?? [])
+          : upsertMessage(current?.messages ?? [], message),
+      pendingInputRequests: current?.pendingInputRequests ?? [],
+    };
+  });
 }
 
 function appendOptimisticSteeringMessageState(
@@ -729,18 +749,30 @@ function appendMessageDeltaState(
   threadId: string,
   messageId: string,
   delta: string,
-) {
+  offset?: number,
+): "applied" | "conflict" | "covered" | "missing" {
+  let result: "applied" | "conflict" | "covered" | "missing" = "missing";
   queryClient.setQueryData<ThreadDetailResponse>(serverStateKeys.thread(threadId), (current) => {
     if (!current) {
       return current;
     }
+    const existing = current.messages.find((message) => message.id === messageId);
+    if (!existing) {
+      return current;
+    }
+    const merged = mergeThreadStreamDelta(existing.content, delta, offset);
+    if (merged.status === "conflict") {
+      result = "conflict";
+      return current;
+    }
+    result = merged.status;
     return {
       ...current,
       messages: current.messages.map((message) =>
         message.id === messageId
           ? {
               ...message,
-              content: `${message.content}${normalizeStreamDelta(message.content, delta)}`,
+              content: merged.content,
               state: "streaming",
               updatedAt: new Date().toISOString(),
             }
@@ -748,13 +780,7 @@ function appendMessageDeltaState(
       ),
     };
   });
-}
-
-function normalizeStreamDelta(existingContent: string, incomingDelta: string) {
-  if (!existingContent || !incomingDelta.startsWith(existingContent)) {
-    return incomingDelta;
-  }
-  return incomingDelta.slice(existingContent.length);
+  return result;
 }
 
 function patchThreadState(

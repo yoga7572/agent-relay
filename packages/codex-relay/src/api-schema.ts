@@ -60,6 +60,7 @@ export const VersionResponseSchema = z.object({
       desktopSyncCanary: z.boolean(),
       eventReplay: z.boolean(),
       persistentQueue: z.boolean(),
+      streamSnapshotV1: z.boolean().optional(),
     })
     .optional(),
 });
@@ -863,6 +864,7 @@ export const RunThreadRequestSchema = z
 export const StreamThreadRunRequestSchema = RunThreadRequestSchema.extend({
   afterSeq: z.number().int().nonnegative().optional(),
   clientUserMessageId: z.string().trim().min(1).optional(),
+  syncProtocol: z.literal(1).optional(),
 }).or(
   ThreadRunOptionsSchema.partial()
     .extend({
@@ -870,6 +872,7 @@ export const StreamThreadRunRequestSchema = RunThreadRequestSchema.extend({
       afterSeq: z.number().int().nonnegative().optional(),
       clientUserMessageId: z.string().trim().min(1).optional(),
       prompt: z.string().trim().min(1).optional(),
+      syncProtocol: z.literal(1).optional(),
     })
     .merge(PromptContextInputSchema),
 );
@@ -1064,6 +1067,13 @@ const StreamThreadRunEventPayloadSchema = z.discriminatedUnion("type", [
     threadId: z.string().min(1),
     messageId: z.string().min(1),
     delta: z.string(),
+    offset: z.number().int().nonnegative().optional(),
+  }),
+  z.object({
+    type: z.literal("thread.sync.attached"),
+    threadId: z.string().min(1),
+    runtimeId: z.string().min(1),
+    barrierSeq: z.number().int().nonnegative(),
   }),
   z.object({
     type: z.literal("thread.message.completed"),
@@ -1615,10 +1625,31 @@ export function createOpenApiDocument() {
               required: true,
               schema: { type: "string" },
             },
+            {
+              name: "syncProtocol",
+              in: "query",
+              required: false,
+              schema: { type: "integer", const: 1 },
+            },
+            {
+              name: "barrierSeq",
+              in: "query",
+              required: false,
+              schema: { type: "integer", minimum: 0 },
+            },
+            {
+              name: "runtimeId",
+              in: "query",
+              required: false,
+              schema: { type: "string" },
+            },
           ],
           responses: {
             "200": jsonResponse("ThreadDetailResponse"),
+            "400": jsonResponse("ErrorResponse"),
             "404": jsonResponse("ErrorResponse"),
+            "409": jsonResponse("ErrorResponse"),
+            "502": jsonResponse("ErrorResponse"),
           },
         },
         delete: {
@@ -1849,6 +1880,7 @@ export function createOpenApiDocument() {
             },
             "400": jsonResponse("ErrorResponse"),
             "404": jsonResponse("ErrorResponse"),
+            "409": jsonResponse("ErrorResponse"),
           },
         },
       },
@@ -2083,6 +2115,7 @@ export function createOpenApiDocument() {
                 desktopSyncCanary: { type: "boolean" },
                 eventReplay: { type: "boolean" },
                 persistentQueue: { type: "boolean" },
+                streamSnapshotV1: { type: "boolean" },
               },
             },
           },
@@ -2407,6 +2440,7 @@ export function createOpenApiDocument() {
             activeBehavior: { type: "string", enum: ["queue", "steer"] },
             afterSeq: { type: "integer", minimum: 0 },
             clientUserMessageId: { type: "string" },
+            syncProtocol: { type: "integer", const: 1 },
             attachments: {
               type: "array",
               maxItems: 6,
@@ -2568,7 +2602,27 @@ export function createOpenApiDocument() {
           },
           oneOf: [
             { type: "object", properties: { type: { const: "thread.message.created" } } },
-            { type: "object", properties: { type: { const: "thread.message.delta" } } },
+            {
+              type: "object",
+              properties: {
+                type: { const: "thread.message.delta" },
+                offset: {
+                  type: "integer",
+                  minimum: 0,
+                  description: "UTF-16 code-unit offset of delta within the message content.",
+                },
+              },
+            },
+            {
+              type: "object",
+              required: ["type", "threadId", "runtimeId", "barrierSeq"],
+              properties: {
+                type: { const: "thread.sync.attached" },
+                threadId: { type: "string" },
+                runtimeId: { type: "string" },
+                barrierSeq: { type: "integer", minimum: 0 },
+              },
+            },
             { type: "object", properties: { type: { const: "thread.message.completed" } } },
             { type: "object", properties: { type: { const: "thread.state.changed" } } },
             { type: "object", properties: { type: { const: "thread.error" } } },

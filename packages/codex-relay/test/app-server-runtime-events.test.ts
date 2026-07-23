@@ -93,7 +93,7 @@ describe("app-server runtime event projection", () => {
       },
     } satisfies AppServerNotification;
     const normalized = send(cumulativeDelta);
-    expect(eventPayload(normalized[0])).toMatchObject({ delta: " world" });
+    expect(eventPayload(normalized[0])).toMatchObject({ delta: " world", offset: 5 });
     send({
       method: "turn/plan/updated",
       params: {
@@ -161,8 +161,8 @@ describe("app-server runtime event projection", () => {
     const first = mapper.projectNotification(notification);
     const second = mapper.projectNotification(notification);
 
-    expect(eventPayload(first[1])).toMatchObject({ delta: "ha" });
-    expect(eventPayload(second[0])).toMatchObject({ delta: "ha" });
+    expect(eventPayload(first[1])).toMatchObject({ delta: "ha", offset: 0 });
+    expect(eventPayload(second[0])).toMatchObject({ delta: "ha", offset: 2 });
     expect(first[1]?.eventId).not.toBe(second[0]?.eventId);
     expect(state.messagesByThreadId.get("thread-delta")?.[0]?.content).toBe("haha");
   });
@@ -298,11 +298,20 @@ describe("app-server runtime event projection", () => {
       message: { content: "", kind: "thinking", role: "reasoning", state: "streaming" },
       type: "thread.message.created",
     });
-    expect(eventPayload(firstSummary[0])).toMatchObject({ delta: "Need " });
-    expect(eventPayload(secondSummaryChunk[0])).toMatchObject({ delta: "context." });
-    expect(eventPayload(repeatedSummaryChunk[0])).toMatchObject({ delta: "context." });
-    expect(eventPayload(secondSummary[0])).toMatchObject({ delta: "\n\nCheck tests." });
-    expect(eventPayload(rawReasoning[0])).toMatchObject({ delta: "\n\nRaw trace." });
+    expect(eventPayload(firstSummary[0])).toMatchObject({ delta: "Need ", offset: 0 });
+    expect(eventPayload(secondSummaryChunk[0])).toMatchObject({ delta: "context.", offset: 5 });
+    expect(eventPayload(repeatedSummaryChunk[0])).toMatchObject({
+      delta: "context.",
+      offset: 13,
+    });
+    expect(eventPayload(secondSummary[0])).toMatchObject({
+      delta: "\n\nCheck tests.",
+      offset: 21,
+    });
+    expect(eventPayload(rawReasoning[0])).toMatchObject({
+      delta: "\n\nRaw trace.",
+      offset: 35,
+    });
     expect(eventPayload(completed[0])).toMatchObject({
       message: {
         content: "Need context.context.\n\nCheck tests.\n\nRaw trace.",

@@ -160,6 +160,7 @@ describe("Agent Relay server routes", () => {
       service: "codex-relay-server",
       packageName: "codex-relay",
       packageVersion: expect.any(String),
+      capabilities: { streamSnapshotV1: false },
     });
   });
 

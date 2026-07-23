@@ -297,6 +297,74 @@ describe("provider doctor schemas", () => {
   });
 });
 
+describe("stream snapshot protocol schemas", () => {
+  it("keeps legacy stream requests valid and accepts protocol v1 additively", () => {
+    expect(apiSchema.StreamThreadRunRequestSchema.parse({})).toMatchObject({
+      attachments: [],
+      skills: [],
+    });
+    expect(apiSchema.StreamThreadRunRequestSchema.parse({ syncProtocol: 1 })).toMatchObject({
+      attachments: [],
+      skills: [],
+      syncProtocol: 1,
+    });
+    expect(apiSchema.StreamThreadRunRequestSchema.safeParse({ syncProtocol: 2 }).success).toBe(
+      false,
+    );
+  });
+
+  it("accepts attachment barriers and UTF-16 delta offsets", () => {
+    expect(
+      apiSchema.StreamThreadRunEventSchema.parse({
+        barrierSeq: 12,
+        runtimeId: "runtime-1",
+        threadId: "thread-1",
+        type: "thread.sync.attached",
+      }),
+    ).toMatchObject({ barrierSeq: 12, runtimeId: "runtime-1" });
+    expect(
+      apiSchema.StreamThreadRunEventSchema.parse({
+        delta: " world",
+        messageId: "assistant-1",
+        offset: 5,
+        threadId: "thread-1",
+        type: "thread.message.delta",
+      }),
+    ).toMatchObject({ offset: 5 });
+  });
+
+  it("publishes the capability and protocol fields in OpenAPI", () => {
+    const document = createOpenApiDocument();
+    const schemas = document.components.schemas;
+    expect(schemas.VersionResponse.properties.capabilities.properties).toMatchObject({
+      streamSnapshotV1: { type: "boolean" },
+    });
+    expect(schemas.StreamThreadRunRequest.properties).toMatchObject({
+      syncProtocol: { const: 1, type: "integer" },
+    });
+    expect(schemas.StreamThreadRunEvent.oneOf).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          properties: expect.objectContaining({ type: { const: "thread.sync.attached" } }),
+        }),
+      ]),
+    );
+    expect(document.paths["/v1/threads/{threadId}"].get.responses).toMatchObject({
+      "200": expect.any(Object),
+      "400": expect.any(Object),
+      "404": expect.any(Object),
+      "409": expect.any(Object),
+      "502": expect.any(Object),
+    });
+    expect(document.paths["/v1/threads/{threadId}/runs/stream"].post.responses).toMatchObject({
+      "200": expect.any(Object),
+      "400": expect.any(Object),
+      "404": expect.any(Object),
+      "409": expect.any(Object),
+    });
+  });
+});
+
 describe("worktree lifecycle schemas", () => {
   it("requires explicit confirmation for removal and exposes remove/prune paths", () => {
     expect(

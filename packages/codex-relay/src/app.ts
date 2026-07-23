@@ -424,9 +424,61 @@ type AppOptions = {
 
 type ThreadMetadata = ThreadSummary;
 
+const streamSnapshotStageMaxEvents = 512;
+const streamSnapshotStageMaxBytes = 1024 * 1024;
+
 const PairApproveRequestSchema = z.object({
   approvalCode: z.string().trim().min(1),
 });
+
+function mapAppServerBarrierSnapshotMessages(thread: AppServerThread) {
+  const streamingItemIds = new Set<string>();
+  for (const turn of thread.turns ?? []) {
+    if (!isAppServerTurnRunning(turn)) {
+      continue;
+    }
+    const lastItem = turn.items?.at(-1);
+    for (const item of turn.items ?? []) {
+      if (appServerSnapshotItemIsStreaming(item, item === lastItem)) {
+        streamingItemIds.add(item.id);
+      }
+    }
+  }
+
+  return mapAppServerMessages(thread).map((message) =>
+    streamingItemIds.has(message.id)
+      ? ChatMessageSchema.parse({ ...message, state: "streaming" })
+      : message,
+  );
+}
+
+function appServerSnapshotItemIsStreaming(item: AppServerThreadItem, isLastItem: boolean) {
+  if (item.type === "userMessage") {
+    return false;
+  }
+  const status =
+    "status" in item && typeof item.status === "string"
+      ? item.status.toLowerCase().replaceAll(/[^a-z]/g, "")
+      : undefined;
+  if (status && ["completed", "failed", "cancelled", "canceled", "succeeded"].includes(status)) {
+    return false;
+  }
+  if (status && ["active", "inprogress", "pending", "processing", "running"].includes(status)) {
+    return true;
+  }
+  return (
+    isLastItem &&
+    [
+      "agentMessage",
+      "collabAgentToolCall",
+      "commandExecution",
+      "fileChange",
+      "mcpToolCall",
+      "reasoning",
+      "webSearch",
+    ].includes(item.type)
+  );
+}
 
 export function createApp(options: AppOptions = {}) {
   const app = new Hono();
@@ -1589,6 +1641,7 @@ export function createApp(options: AppOptions = {}) {
         desktopSyncCanary: true,
         eventReplay: true,
         persistentQueue: true,
+        streamSnapshotV1: Boolean(runtimeEventProjector && appServerEventMapper && appServer),
       },
     });
 
@@ -3778,6 +3831,55 @@ export function createApp(options: AppOptions = {}) {
 
   app.get("/v1/threads/:threadId", async (c) => {
     const threadId = c.req.param("threadId");
+    const requestedSyncProtocol = c.req.query("syncProtocol");
+    const syncSnapshotRequested = requestedSyncProtocol === "1";
+    const requestedBarrierSeq = Number(c.req.query("barrierSeq"));
+    const requestedRuntimeId = c.req.query("runtimeId");
+    if (
+      (requestedSyncProtocol !== undefined && !syncSnapshotRequested) ||
+      (syncSnapshotRequested &&
+        (!Number.isSafeInteger(requestedBarrierSeq) ||
+          requestedBarrierSeq < 0 ||
+          !requestedRuntimeId))
+    ) {
+      return secureJson(
+        c,
+        options.pairing,
+        secureSessionsByTokenHash,
+        apiError(
+          "invalid_sync_snapshot",
+          "A stream snapshot requires syncProtocol=1, a non-negative barrierSeq, and runtimeId.",
+        ),
+        400,
+      );
+    }
+    if (
+      syncSnapshotRequested &&
+      (!options.relayStateStore || !runtimeEventProjector || !appServerEventMapper || !appServer)
+    ) {
+      return secureJson(
+        c,
+        options.pairing,
+        secureSessionsByTokenHash,
+        apiError(
+          "sync_snapshot_unavailable",
+          "A barrier snapshot requires the persistent Codex app-server projector.",
+        ),
+        409,
+      );
+    }
+    if (syncSnapshotRequested && requestedRuntimeId !== relayRuntimeId) {
+      return secureJson(
+        c,
+        options.pairing,
+        secureSessionsByTokenHash,
+        apiError(
+          "sync_snapshot_runtime_mismatch",
+          "The requested stream runtime is no longer active.",
+        ),
+        409,
+      );
+    }
     if (!parsePrefixedThreadId(threadId) && appServerThreadSubscriptions) {
       try {
         await appServerThreadSubscriptions.prewarm(threadId);
@@ -3788,14 +3890,45 @@ export function createApp(options: AppOptions = {}) {
         });
       }
     }
+    const latestSnapshotSeq = options.relayStateStore
+      ? await options.relayStateStore.latestSeq()
+      : undefined;
+    if (
+      syncSnapshotRequested &&
+      latestSnapshotSeq !== undefined &&
+      requestedBarrierSeq > latestSnapshotSeq
+    ) {
+      return secureJson(
+        c,
+        options.pairing,
+        secureSessionsByTokenHash,
+        apiError("sync_snapshot_barrier_ahead", "The requested stream barrier is not available."),
+        409,
+      );
+    }
     const streamCursor = options.relayStateStore
-      ? { runtimeId: options.runtimeId, snapshotSeq: await options.relayStateStore.latestSeq() }
+      ? {
+          runtimeId: relayRuntimeId,
+          snapshotSeq: syncSnapshotRequested ? requestedBarrierSeq : latestSnapshotSeq,
+        }
       : {};
     const detailStartedAt = Date.now();
     relayDebugLog("thread.detail.requested", {
       threadId,
     });
     if (parsePrefixedThreadId(threadId)) {
+      if (syncSnapshotRequested) {
+        return secureJson(
+          c,
+          options.pairing,
+          secureSessionsByTokenHash,
+          apiError(
+            "sync_snapshot_unsupported",
+            "Barrier snapshots are only available for Codex app-server threads.",
+          ),
+          409,
+        );
+      }
       const providerThread = await readExternalProviderThread(threadId);
       if (!providerThread) {
         return secureJson(
@@ -3832,7 +3965,7 @@ export function createApp(options: AppOptions = {}) {
     if (appServer) {
       try {
         const thread = await appServer.readThread(threadId, {
-          includeTurns: false,
+          includeTurns: syncSnapshotRequested,
         });
         const mappedThread = rememberAppServerThread(threads, thread);
         const cachedMessages = (messagesByThreadId.get(threadId) ?? []).filter(
@@ -3843,7 +3976,14 @@ export function createApp(options: AppOptions = {}) {
         let responseThread = preserveKnownRunningThreadState(mappedThread, wasKnownRunning);
 
         const rolloutHistory = readRolloutThreadMessages(threadId, workspacePath);
-        if (rolloutHistory.messages.length > 0) {
+        if (syncSnapshotRequested) {
+          messages = mergeThreadMessagePages(
+            mapAppServerBarrierSnapshotMessages(thread),
+            cachedMessages,
+          );
+          messagesByThreadId.set(threadId, messages);
+          loadedMessages = true;
+        } else if (rolloutHistory.messages.length > 0) {
           messages = mergeThreadMessagePages(rolloutHistory.messages, cachedMessages);
           responseThread = rememberRolloutThreadMessages(
             threads,
@@ -3905,6 +4045,15 @@ export function createApp(options: AppOptions = {}) {
           error: caught instanceof Error ? caught.message : String(caught),
           threadId,
         });
+        if (syncSnapshotRequested) {
+          return secureJson(
+            c,
+            options.pairing,
+            secureSessionsByTokenHash,
+            apiError("sync_snapshot_failed", errorMessage(caught)),
+            502,
+          );
+        }
         // Fall through to active in-memory threads.
       }
     }
@@ -5397,6 +5546,18 @@ export function createApp(options: AppOptions = {}) {
           400,
         );
       }
+      if (parsedRequest.data.syncProtocol === 1) {
+        return secureJson(
+          c,
+          options.pairing,
+          secureSessionsByTokenHash,
+          apiError(
+            "sync_protocol_unsupported",
+            "Stream snapshot protocol v1 is only available for passive Codex app-server streams.",
+          ),
+          400,
+        );
+      }
       const prompt = parsedRequest.data.prompt;
       const nativeThreadId = providerParsedId.nativeId.startsWith("pending-")
         ? ""
@@ -5613,6 +5774,43 @@ export function createApp(options: AppOptions = {}) {
         400,
       );
     }
+    const usesStreamSnapshotV1 = parsed.data.syncProtocol === 1;
+    if (usesStreamSnapshotV1 && parsed.data.prompt) {
+      return secureJson(
+        c,
+        options.pairing,
+        secureSessionsByTokenHash,
+        apiError(
+          "sync_protocol_unsupported",
+          "Stream snapshot protocol v1 only supports passive thread attachment.",
+        ),
+        400,
+      );
+    }
+    if (usesStreamSnapshotV1 && parsed.data.afterSeq !== undefined) {
+      return secureJson(
+        c,
+        options.pairing,
+        secureSessionsByTokenHash,
+        apiError(
+          "sync_protocol_invalid_cursor",
+          "Stream snapshot protocol v1 starts from a fresh barrier and cannot include afterSeq.",
+        ),
+        400,
+      );
+    }
+    if (usesStreamSnapshotV1 && (!runtimeEventProjector || !appServerEventMapper || !appServer)) {
+      return secureJson(
+        c,
+        options.pairing,
+        secureSessionsByTokenHash,
+        apiError(
+          "sync_protocol_unavailable",
+          "Stream snapshot protocol v1 requires the persistent Codex app-server projector.",
+        ),
+        409,
+      );
+    }
     const clientUserMessageId = parsed.data.prompt
       ? (parsed.data.clientUserMessageId ?? randomUUID())
       : undefined;
@@ -5743,29 +5941,34 @@ export function createApp(options: AppOptions = {}) {
           mode: !runOptions.prompt && appServer ? "attach" : "run",
           threadId,
         });
-        stopPreviewMonitor = startWebPreviewTargetMonitor({
-          bridgeUrl: c.req.url,
-          send(target) {
-            if (runtimeEventProjector && appServerEventMapper) {
-              void runtimeEventProjector.publish({
-                eventId: `relay-preview:${relayRuntimeId}:${threadId}:${randomUUID()}`,
-                originClientId,
-                payload: JSON.parse(
-                  JSON.stringify({ type: "thread.preview_target.detected", threadId, target }),
-                ),
-                runtimeId: relayRuntimeId,
-                threadId,
+        const startPreviewMonitor = () => {
+          stopPreviewMonitor = startWebPreviewTargetMonitor({
+            bridgeUrl: c.req.url,
+            send(target) {
+              if (runtimeEventProjector && appServerEventMapper) {
+                void runtimeEventProjector.publish({
+                  eventId: `relay-preview:${relayRuntimeId}:${threadId}:${randomUUID()}`,
+                  originClientId,
+                  payload: JSON.parse(
+                    JSON.stringify({ type: "thread.preview_target.detected", threadId, target }),
+                  ),
+                  runtimeId: relayRuntimeId,
+                  threadId,
+                  type: "thread.preview_target.detected",
+                });
+                return;
+              }
+              sendSse(controller, encoder, secureSession, {
                 type: "thread.preview_target.detected",
+                threadId,
+                target,
               });
-              return;
-            }
-            sendSse(controller, encoder, secureSession, {
-              type: "thread.preview_target.detected",
-              threadId,
-              target,
-            });
-          },
-        });
+            },
+          });
+        };
+        if (!usesStreamSnapshotV1) {
+          startPreviewMonitor();
+        }
         if (!runOptions.prompt && passiveStreamKey) {
           const previous = passiveThreadStreamsByClient.get(passiveStreamKey);
           passiveThreadStreamsByClient.set(passiveStreamKey, {
@@ -5775,7 +5978,24 @@ export function createApp(options: AppOptions = {}) {
           previous?.close("superseded");
         }
         if (runtimeEventProjector && appServerEventMapper && appServer) {
-          const sendProjectedEvent = (
+          const stagedSyncEvents: Array<{
+            event: StreamThreadRunEvent;
+            persisted: {
+              eventId: string;
+              originClientId?: string;
+              runtimeId: string;
+              seq: number;
+            };
+          }> = [];
+          let stagedSyncBytes = 0;
+          let stagedSyncOverflow:
+            | {
+                bytes: number;
+                events: number;
+              }
+            | undefined;
+          let syncBarrierFlushed = !usesStreamSnapshotV1;
+          const emitProjectedEvent = (
             event: StreamThreadRunEvent,
             persisted: {
               eventId: string;
@@ -5797,9 +6017,48 @@ export function createApp(options: AppOptions = {}) {
               }),
             );
           };
+          const sendProjectedEvent = (
+            event: StreamThreadRunEvent,
+            persisted: {
+              eventId: string;
+              originClientId?: string;
+              runtimeId: string;
+              seq: number;
+            },
+          ) => {
+            if (!syncBarrierFlushed) {
+              if (stagedSyncOverflow) {
+                return;
+              }
+              const stagedBytes = encoder.encode(
+                JSON.stringify({
+                  ...event,
+                  eventId: persisted.eventId,
+                  originClientId: persisted.originClientId,
+                  runtimeId: persisted.runtimeId,
+                  seq: persisted.seq,
+                }),
+              ).byteLength;
+              const nextEventCount = stagedSyncEvents.length + 1;
+              const nextByteCount = stagedSyncBytes + stagedBytes;
+              if (
+                nextEventCount > streamSnapshotStageMaxEvents ||
+                nextByteCount > streamSnapshotStageMaxBytes
+              ) {
+                stagedSyncOverflow = { bytes: nextByteCount, events: nextEventCount };
+                stagedSyncEvents.length = 0;
+                stagedSyncBytes = 0;
+                return;
+              }
+              stagedSyncEvents.push({ event, persisted });
+              stagedSyncBytes = nextByteCount;
+              return;
+            }
+            emitProjectedEvent(event, persisted);
+          };
           if (!runOptions.prompt) {
             void attachProjectedThreadStream({
-              afterSeq: parsed.data.afterSeq,
+              afterSeq: usesStreamSnapshotV1 ? undefined : parsed.data.afterSeq,
               mapEvent: mapUnavailableApprovalEvent,
               onError(error) {
                 relayDebugLog("thread.stream.projected_attach_failed", {
@@ -5818,7 +6077,43 @@ export function createApp(options: AppOptions = {}) {
                   attachment.close();
                   return;
                 }
-                if (knownThread.state !== "running") {
+                if (usesStreamSnapshotV1) {
+                  if (stagedSyncOverflow) {
+                    syncBarrierFlushed = true;
+                    relayDebugLog("thread.stream.sync_stage_overflow", {
+                      bytes: stagedSyncOverflow.bytes,
+                      events: stagedSyncOverflow.events,
+                      threadId,
+                    });
+                    sendSse(controller, encoder, secureSession, {
+                      type: "thread.error",
+                      thread: threads.get(threadId) ?? knownThread,
+                      error: apiError(
+                        "stream_snapshot_buffer_overflow",
+                        "The live stream changed too quickly to take a safe snapshot. Reconnect to try again.",
+                      ).error,
+                    });
+                    attachment.close();
+                    await attachment.completion;
+                    return;
+                  }
+                  sendSse(controller, encoder, secureSession, {
+                    type: "thread.sync.attached",
+                    barrierSeq: attachment.barrierSeq,
+                    runtimeId: relayRuntimeId,
+                    threadId,
+                  });
+                  for (const staged of stagedSyncEvents.sort(
+                    (left, right) => left.persisted.seq - right.persisted.seq,
+                  )) {
+                    emitProjectedEvent(staged.event, staged.persisted);
+                  }
+                  stagedSyncEvents.length = 0;
+                  stagedSyncBytes = 0;
+                  syncBarrierFlushed = true;
+                  startPreviewMonitor();
+                }
+                if (!usesStreamSnapshotV1 && knownThread.state !== "running") {
                   await runtimeEventProjector.publish({
                     eventId: `relay-attach-state:${relayRuntimeId}:${threadId}:${randomUUID()}`,
                     payload: JSON.parse(

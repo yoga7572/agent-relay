@@ -14,6 +14,8 @@ import type {
   ThreadSummary,
 } from "codex-relay/api-schema";
 
+import { mergeThreadStreamDelta } from "../lib/thread-stream-delta.js";
+
 import { resetWorkspacePreviewState } from "./workspace-preview-store";
 
 type ConnectionState = "checking" | "connected" | "offline";
@@ -583,16 +585,32 @@ export function markMessageApprovalResolved(threadId: string, messageId: string,
   });
 }
 
-export function appendMessageDelta(threadId: string, messageId: string, delta: string) {
+export function appendMessageDelta(
+  threadId: string,
+  messageId: string,
+  delta: string,
+  offset?: number,
+): "applied" | "conflict" | "covered" | "missing" {
+  let result: "applied" | "conflict" | "covered" | "missing" = "missing";
   chatStore$.messagesByThreadId.set((current) => {
     const messages = current[threadId] ?? [];
+    const existing = messages.find((message) => message.id === messageId);
+    if (!existing) {
+      return current;
+    }
+    const merged = mergeThreadStreamDelta(existing.content, delta, offset);
+    if (merged.status === "conflict") {
+      result = "conflict";
+      return current;
+    }
+    result = merged.status;
     return {
       ...current,
       [threadId]: messages.map((message) =>
         message.id === messageId
           ? {
               ...message,
-              content: `${message.content}${normalizeStreamDelta(message.content, delta)}`,
+              content: merged.content,
               state: "streaming",
               updatedAt: new Date().toISOString(),
             }
@@ -600,13 +618,7 @@ export function appendMessageDelta(threadId: string, messageId: string, delta: s
       ),
     };
   });
-}
-
-function normalizeStreamDelta(existingContent: string, incomingDelta: string) {
-  if (!existingContent || !incomingDelta.startsWith(existingContent)) {
-    return incomingDelta;
-  }
-  return incomingDelta.slice(existingContent.length);
+  return result;
 }
 
 export function applyStreamEvent(
@@ -627,8 +639,9 @@ export function applyStreamEvent(
       }
       return;
     case "thread.message.delta":
-      appendMessageDelta(event.threadId, event.messageId, event.delta);
-      return;
+      return appendMessageDelta(event.threadId, event.messageId, event.delta, event.offset);
+    case "thread.sync.attached":
+      return "ignored" as const;
     case "thread.message.completed":
       if (canUpdateActiveThread) {
         mergeActiveThreadInto(event.thread);

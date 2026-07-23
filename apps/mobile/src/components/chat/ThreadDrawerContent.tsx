@@ -412,6 +412,7 @@ export function ThreadDrawerContent(props: ThreadDrawerContentProps) {
     isRefreshingProjects,
     navigation: props.navigation,
     queryClient,
+    streamSnapshotV1: versionQuery.data?.capabilities?.streamSnapshotV1 === true,
     threadsById,
     workspacePath,
   });
@@ -670,6 +671,7 @@ function useThreadDrawerActions({
   isRefreshingProjects,
   navigation,
   queryClient,
+  streamSnapshotV1,
   threadsById,
   workspacePath,
 }: {
@@ -687,6 +689,7 @@ function useThreadDrawerActions({
   isRefreshingProjects: boolean;
   navigation: ThreadDrawerNavigation;
   queryClient: QueryClient;
+  streamSnapshotV1: boolean;
   threadsById: Record<string, ThreadSummary>;
   workspacePath: string | undefined;
 }) {
@@ -707,6 +710,14 @@ function useThreadDrawerActions({
     async (threadId: string) => {
       const selectedThread = threadsById[threadId];
       setActiveThread(threadId);
+      if (
+        streamSnapshotV1 &&
+        selectedThread?.source === "app" &&
+        selectedThread.state === "running"
+      ) {
+        requestThreadStreamReconnect(threadId);
+        return;
+      }
       setThreadMessagesLoading(threadId, true);
       try {
         const response = await fetchThreadState(queryClient, threadId);
@@ -732,7 +743,7 @@ function useThreadDrawerActions({
         setThreadMessagesLoading(threadId, false);
       }
     },
-    [queryClient, syncPairedSessionState, threadsById],
+    [queryClient, streamSnapshotV1, syncPairedSessionState, threadsById],
   );
 
   const selectThread = useCallback(

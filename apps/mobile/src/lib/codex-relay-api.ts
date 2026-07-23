@@ -1181,8 +1181,14 @@ export async function getRateLimits(): Promise<RateLimitsResponse> {
   return request(apiPaths.rateLimits, undefined, RateLimitsResponseSchema.parse);
 }
 
-export async function getThread(threadId: string): Promise<ThreadDetailWithStreamCursor> {
-  return request(apiPaths.thread(threadId), undefined, parseThreadDetailWithStreamCursor);
+export async function getThread(
+  threadId: string,
+  snapshotBarrier?: { barrierSeq: number; runtimeId: string },
+): Promise<ThreadDetailWithStreamCursor> {
+  const path = snapshotBarrier
+    ? `${apiPaths.thread(threadId)}?syncProtocol=1&barrierSeq=${snapshotBarrier.barrierSeq}&runtimeId=${encodeURIComponent(snapshotBarrier.runtimeId)}`
+    : apiPaths.thread(threadId);
+  return request(path, undefined, parseThreadDetailWithStreamCursor);
 }
 
 function parseThreadDetailWithStreamCursor(payload: unknown): ThreadDetailWithStreamCursor {

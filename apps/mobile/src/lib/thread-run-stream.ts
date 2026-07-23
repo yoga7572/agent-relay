@@ -7,6 +7,21 @@ import {
 
 export type DecodeStreamPayload = (payload: unknown) => unknown;
 
+export const threadSyncBarrierTimeoutMs = 15_000;
+export const threadSyncSnapshotBufferByteLimit = 1024 * 1024;
+
+type ThreadSyncBarrierWatchdogOptions = {
+  cancelTimeout?: (handle: unknown) => void;
+  scheduleTimeout?: (callback: () => void, timeoutMs: number) => unknown;
+};
+
+export type BufferedThreadRunStreamEvent = {
+  event: StreamThreadRunEvent;
+  eventId?: string;
+  runtimeId?: string;
+  seq?: number;
+};
+
 export type ThreadRunStreamHandlers = {
   onEvent: (event: StreamThreadRunEvent) => void;
   onError: (error: Error) => void;
@@ -44,6 +59,7 @@ export type CompleteThreadRunSessionOptions = {
 export const threadRunStreamEventTypes: StreamThreadRunEvent["type"][] = [
   "thread.message.created",
   "thread.message.delta",
+  "thread.sync.attached",
   "thread.message.completed",
   "thread.state.changed",
   "thread.goal.updated",
@@ -52,6 +68,77 @@ export const threadRunStreamEventTypes: StreamThreadRunEvent["type"][] = [
   "thread.input_request.created",
   "thread.input_request.resolved",
 ];
+
+export function startThreadSyncBarrierWatchdog(
+  onTimeout: () => void,
+  options: ThreadSyncBarrierWatchdogOptions = {},
+) {
+  const scheduleTimeout =
+    options.scheduleTimeout ??
+    ((callback: () => void, timeoutMs: number) => setTimeout(callback, timeoutMs));
+  const cancelTimeout =
+    options.cancelTimeout ??
+    ((handle: unknown) => clearTimeout(handle as ReturnType<typeof setTimeout>));
+  let active = true;
+  const handle = scheduleTimeout(() => {
+    if (!active) {
+      return;
+    }
+    active = false;
+    onTimeout();
+  }, threadSyncBarrierTimeoutMs);
+
+  return () => {
+    if (!active) {
+      return;
+    }
+    active = false;
+    cancelTimeout(handle);
+  };
+}
+
+export function threadSyncEventBeforeAttachmentError(event: StreamThreadRunEvent) {
+  if (event.type === "thread.sync.attached") {
+    return undefined;
+  }
+  return event.type === "thread.error"
+    ? event.error.message
+    : "Agent Relay sent a stream event before the attachment barrier.";
+}
+
+export function nextThreadSyncSnapshotBufferSize(
+  currentBytes: number,
+  entry: BufferedThreadRunStreamEvent,
+  byteLimit = threadSyncSnapshotBufferByteLimit,
+) {
+  const eventBytes = utf8ByteLength(JSON.stringify(entry));
+  const nextBytes = currentBytes + eventBytes;
+  return {
+    accepted: nextBytes <= byteLimit,
+    eventBytes,
+    nextBytes,
+  };
+}
+
+export function eventsAfterThreadSnapshot(
+  buffered: readonly BufferedThreadRunStreamEvent[],
+  snapshot: { barrierSeq: number; runtimeId: string; snapshotSeq: number },
+): { events: BufferedThreadRunStreamEvent[]; ok: true } | { message: string; ok: false } {
+  if (snapshot.snapshotSeq < snapshot.barrierSeq) {
+    return { message: "Snapshot does not cover the attached stream barrier.", ok: false };
+  }
+  for (const entry of buffered) {
+    if (entry.seq === undefined || entry.runtimeId !== snapshot.runtimeId) {
+      return { message: "Buffered event is missing the attached stream cursor.", ok: false };
+    }
+  }
+  return {
+    events: [...buffered]
+      .sort((left, right) => left.seq! - right.seq!)
+      .filter((entry) => entry.seq! > snapshot.snapshotSeq),
+    ok: true,
+  };
+}
 
 export function createThreadRunSseDispatcher(
   handlers: ThreadRunStreamHandlers,
@@ -192,4 +279,28 @@ export function completeThreadRunSession(options: CompleteThreadRunSessionOption
 
 function identityPayload(payload: unknown) {
   return payload;
+}
+
+function utf8ByteLength(value: string) {
+  let bytes = 0;
+  for (let index = 0; index < value.length; index += 1) {
+    const codeUnit = value.charCodeAt(index);
+    if (codeUnit <= 0x7f) {
+      bytes += 1;
+    } else if (codeUnit <= 0x7ff) {
+      bytes += 2;
+    } else if (
+      codeUnit >= 0xd800 &&
+      codeUnit <= 0xdbff &&
+      index + 1 < value.length &&
+      value.charCodeAt(index + 1) >= 0xdc00 &&
+      value.charCodeAt(index + 1) <= 0xdfff
+    ) {
+      bytes += 4;
+      index += 1;
+    } else {
+      bytes += 3;
+    }
+  }
+  return bytes;
 }
