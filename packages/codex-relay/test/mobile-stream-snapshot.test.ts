@@ -37,6 +37,12 @@ describe("mobile stream snapshot reconciliation", () => {
     expect(mobileThreadStreamMode(sharedDesktopThread, { listSource: "memory" })).toBeUndefined();
     expect(
       mobileThreadStreamMode(
+        { ...sharedDesktopThread, state: "completed" },
+        { listSource: "app-server" },
+      ),
+    ).toBe("mirror");
+    expect(
+      mobileThreadStreamMode(
         {
           createdAt: "2026-07-23T00:00:00.000Z",
           id: "private-desktop-thread",

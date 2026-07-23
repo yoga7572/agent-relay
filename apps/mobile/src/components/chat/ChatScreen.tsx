@@ -1170,6 +1170,32 @@ export function ChatScreen({ initialPairingUrl }: ChatScreenProps = {}) {
     [queryClient],
   );
 
+  const reconnectPassiveWatcher = useCallback(
+    (threadId: string) => {
+      if (chatStore$.activeThreadId.peek() !== threadId) {
+        return;
+      }
+      const listedResponse = queryClient.getQueryData<ListThreadsResponse>(
+        serverStateKeys.threads(),
+      );
+      const detail = queryClient.getQueryData<ThreadDetailResponse>(
+        serverStateKeys.thread(threadId),
+      );
+      const thread =
+        detail?.thread ?? listedResponse?.threads.find((candidate) => candidate.id === threadId);
+      const provider = thread?.provider ?? providerFromThreadId(threadId) ?? "codex";
+      if (
+        mobileThreadStreamMode(thread, {
+          listSource: listedResponse?.source,
+          provider,
+        }) === "mirror"
+      ) {
+        requestThreadStreamReconnect(threadId);
+      }
+    },
+    [queryClient],
+  );
+
   const recoverThreadAfterStreamLoss = useCallback(
     async (threadId: string, fallbackError: string) => {
       if (hasCodexRelaySession()) {
@@ -1582,6 +1608,7 @@ export function ChatScreen({ initialPairingUrl }: ChatScreenProps = {}) {
                     activeStreamRef.current = undefined;
                   }
                   void refreshUsageStatus(threadId).catch(() => undefined);
+                  reconnectPassiveWatcher(threadId);
                   return;
                 }
               });
@@ -1671,6 +1698,7 @@ export function ChatScreen({ initialPairingUrl }: ChatScreenProps = {}) {
               return;
             }
             void refreshUsageStatus(threadId).catch(() => undefined);
+            reconnectPassiveWatcher(threadId);
           },
         },
       );
@@ -1691,6 +1719,7 @@ export function ChatScreen({ initialPairingUrl }: ChatScreenProps = {}) {
       markStreamActivity,
       recoverThreadAfterReplayGap,
       recoverThreadAfterStreamLoss,
+      reconnectPassiveWatcher,
       refreshUsageStatus,
       queryClient,
       syncThreadSnapshotDetail,

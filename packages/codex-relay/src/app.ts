@@ -6132,7 +6132,11 @@ export function createApp(options: AppOptions = {}) {
                   syncBarrierFlushed = true;
                   startPreviewMonitor();
                 }
-                if (!usesStreamSnapshotV1 && knownThread.state !== "running") {
+                if (
+                  !usesStreamSnapshotV1 &&
+                  knownThread.state !== "running" &&
+                  knownThread.liveSyncStatus !== "live"
+                ) {
                   await runtimeEventProjector.publish({
                     eventId: `relay-attach-state:${relayRuntimeId}:${threadId}:${randomUUID()}`,
                     payload: JSON.parse(

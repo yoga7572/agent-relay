@@ -678,6 +678,78 @@ describe("persistent app-server stream", () => {
     });
   });
 
+  it("keeps an idle Desktop subscription open for the next external turn", async () => {
+    const workspacePath = await mkdtemp(join(tmpdir(), "agent-relay-idle-stream-"));
+    temporaryDirectories.push(workspacePath);
+    const store = await createRelayStateStore(join(workspacePath, "relay-state.db"));
+    const notificationHandlers = new Set<(notification: never) => void>();
+    const requestHandlers = new Set<(request: never) => void>();
+    const now = Date.now() / 1_000;
+    const desktopThread = {
+      id: "idle-desktop-thread",
+      createdAt: now,
+      cwd: workspacePath,
+      modelProvider: "proxy",
+      name: "Idle Desktop thread",
+      preview: "Idle Desktop thread",
+      source: "vscode",
+      status: { type: "idle" },
+      turns: [],
+      updatedAt: now,
+    };
+    const appServer = {
+      onNotification(handler: (notification: never) => void) {
+        notificationHandlers.add(handler);
+        return () => notificationHandlers.delete(handler);
+      },
+      onRequest(handler: (request: never) => void) {
+        requestHandlers.add(handler);
+        return () => requestHandlers.delete(handler);
+      },
+      readThread: vi.fn<() => Promise<unknown>>(async () => desktopThread),
+      resumeThread: vi.fn<() => Promise<unknown>>(async () => desktopThread),
+    };
+    const app = createApp({
+      appServer: appServer as never,
+      relayStateStore: store,
+      runtimeId: "runtime-shared",
+      syncRuntimeMode: "shared_live",
+      workspacePath,
+    });
+
+    const response = await app.request("/v1/threads/idle-desktop-thread/runs/stream", {
+      body: JSON.stringify({}),
+      headers: { "content-type": "application/json" },
+      method: "POST",
+    });
+    const body = response.text();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    emit(notificationHandlers, {
+      method: "turn/started",
+      params: { threadId: "idle-desktop-thread", turnId: "turn-after-idle" },
+    });
+    emit(notificationHandlers, {
+      method: "item/agentMessage/delta",
+      params: {
+        delta: "arrived after idle",
+        itemId: "assistant-after-idle",
+        threadId: "idle-desktop-thread",
+        turnId: "turn-after-idle",
+      },
+    });
+    emit(notificationHandlers, {
+      method: "turn/completed",
+      params: {
+        threadId: "idle-desktop-thread",
+        turn: { id: "turn-after-idle", items: [], status: "completed" },
+        turnId: "turn-after-idle",
+      },
+    });
+
+    expect(response.status).toBe(200);
+    expect(await withTimeout(body)).toContain("arrived after idle");
+  });
+
   it("reports a clear error when the Relay connection cannot subscribe to a Desktop thread", async () => {
     const workspacePath = await mkdtemp(join(tmpdir(), "agent-relay-subscription-error-"));
     temporaryDirectories.push(workspacePath);

@@ -46,15 +46,21 @@ export function mobileThreadStreamMode(
   if (provider === "cursor" || provider === "claude") {
     return "mirror";
   }
-  if (provider !== "codex" || thread.state !== "running") {
+  if (provider !== "codex") {
     return undefined;
   }
+  const isLiveAppServerThread =
+    options.listSource === "app-server" && thread.liveSyncStatus === "live";
   if (
-    thread.runtimeOwner === "relay" ||
-    (thread.source === "app" && !thread.runtimeOwner) ||
-    (options.listSource === "app-server" && thread.liveSyncStatus === "live")
+    thread.state === "running" &&
+    (thread.runtimeOwner === "relay" ||
+      (thread.source === "app" && !thread.runtimeOwner) ||
+      isLiveAppServerThread)
   ) {
     return "run";
+  }
+  if (isLiveAppServerThread) {
+    return "mirror";
   }
   return undefined;
 }
