@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import {
   eventsAfterThreadSnapshot,
+  mobileThreadStreamMode,
   nextThreadSyncSnapshotBufferSize,
   startThreadSyncBarrierWatchdog,
   startThreadSyncProtocolRetry,
@@ -14,6 +15,44 @@ import {
 import { mergeThreadStreamDelta } from "../../../apps/mobile/src/lib/thread-stream-delta.js";
 
 describe("mobile stream snapshot reconciliation", () => {
+  it("streams running Codex Desktop tasks regardless of their origin metadata", () => {
+    const sharedDesktopThread = {
+      createdAt: "2026-07-23T00:00:00.000Z",
+      id: "desktop-thread",
+      liveSyncStatus: "live" as const,
+      messageCount: 1,
+      runtimeOwner: "shared" as const,
+      source: "vscode",
+      state: "running" as const,
+      title: "Desktop task",
+      updatedAt: "2026-07-23T00:00:00.000Z",
+    };
+    expect(mobileThreadStreamMode(sharedDesktopThread, { listSource: "app-server" })).toBe("run");
+    expect(
+      mobileThreadStreamMode(
+        { ...sharedDesktopThread, id: "cli-thread", source: "cli" },
+        { listSource: "app-server" },
+      ),
+    ).toBe("run");
+    expect(mobileThreadStreamMode(sharedDesktopThread, { listSource: "memory" })).toBeUndefined();
+    expect(
+      mobileThreadStreamMode(
+        {
+          createdAt: "2026-07-23T00:00:00.000Z",
+          id: "private-desktop-thread",
+          liveSyncStatus: "read_only",
+          messageCount: 1,
+          runtimeOwner: "desktop",
+          source: "vscode",
+          state: "running",
+          title: "Private Desktop task",
+          updatedAt: "2026-07-23T00:00:00.000Z",
+        },
+        { listSource: "app-server" },
+      ),
+    ).toBeUndefined();
+  });
+
   it("times out a missing attachment barrier and allows cancellation", () => {
     let scheduled: (() => void) | undefined;
     const cancelTimeout = vi.fn<(handle: unknown) => void>();

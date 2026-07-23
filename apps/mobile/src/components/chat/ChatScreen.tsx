@@ -137,6 +137,7 @@ import {
   completeThreadRunSession,
   eventsAfterThreadSnapshot,
   handleThreadRunStreamEvent,
+  mobileThreadStreamMode,
   nextThreadSyncSnapshotBufferSize,
   recoverThreadEventReplayGap,
   startThreadSyncBarrierWatchdog,
@@ -535,13 +536,14 @@ export function ChatScreen({ initialPairingUrl }: ChatScreenProps = {}) {
   const listedActiveThread = activeThreadId
     ? threadsQuery.data?.threads.find((thread) => thread.id === activeThreadId)
     : undefined;
-  const listedActiveThreadNeedsStreamCapability =
-    listedActiveThread?.source === "app" && listedActiveThread.state === "running";
+  const listedActiveThreadStreamMode = mobileThreadStreamMode(listedActiveThread, {
+    listSource: threadsQuery.data?.source,
+  });
+  const listedActiveThreadNeedsStreamCapability = listedActiveThreadStreamMode === "run";
   const shouldWaitForStreamCapability =
     listedActiveThreadNeedsStreamCapability && versionQuery.isPending;
   const shouldUseStreamSnapshotV1 =
-    listedActiveThread?.source === "app" &&
-    listedActiveThread.state === "running" &&
+    listedActiveThreadStreamMode === "run" &&
     versionQuery.data?.capabilities?.streamSnapshotV1 === true;
   const activeThreadDetailQuery = useQuery({
     queryKey: activeThreadId
@@ -586,6 +588,10 @@ export function ChatScreen({ initialPairingUrl }: ChatScreenProps = {}) {
     activeThread?.provider ??
     (activeThreadId ? providerFromThreadId(activeThreadId) : undefined) ??
     "codex";
+  const activeThreadStreamMode = mobileThreadStreamMode(activeThread, {
+    listSource: threadsQuery.data?.source,
+    provider: activeProvider,
+  });
   const liveSync = threadLiveSyncPresentation(activeThread, Boolean(activeThreadId));
   const liveSyncSendBlocked = liveSync.sendAction === "block";
   const liveSyncNotice = liveSync.blockReason ?? liveSync.desktopNotice;
@@ -1000,22 +1006,22 @@ export function ChatScreen({ initialPairingUrl }: ChatScreenProps = {}) {
     async (threadId: string) => {
       detachCurrentStream();
       setActiveThread(threadId);
-      const listedThread = queryClient
-        .getQueryData<ListThreadsResponse>(serverStateKeys.threads())
-        ?.threads.find((thread) => thread.id === threadId);
+      const listedResponse = queryClient.getQueryData<ListThreadsResponse>(
+        serverStateKeys.threads(),
+      );
+      const listedThread = listedResponse?.threads.find((thread) => thread.id === threadId);
+      const listedThreadStreamMode = mobileThreadStreamMode(listedThread, {
+        listSource: listedResponse?.source,
+      });
       const supportsStreamSnapshotV1 =
         queryClient.getQueryData<VersionResponse>(serverStateKeys.version())?.capabilities
           ?.streamSnapshotV1 === true;
-      if (
-        supportsStreamSnapshotV1 &&
-        listedThread?.source === "app" &&
-        listedThread.state === "running"
-      ) {
+      if (supportsStreamSnapshotV1 && listedThreadStreamMode === "run") {
         requestThreadStreamReconnect(threadId);
         return;
       }
       const state = await syncThreadSnapshot(threadId);
-      if (state === "running") {
+      if (state === "running" && listedThreadStreamMode) {
         requestThreadStreamReconnect(threadId);
         return;
       }
@@ -1152,11 +1158,13 @@ export function ChatScreen({ initialPairingUrl }: ChatScreenProps = {}) {
       const detail = queryClient.getQueryData<ThreadDetailResponse>(
         serverStateKeys.thread(threadId),
       );
-      const listed = queryClient
-        .getQueryData<ListThreadsResponse>(serverStateKeys.threads())
-        ?.threads.find((thread) => thread.id === threadId);
+      const listedResponse = queryClient.getQueryData<ListThreadsResponse>(
+        serverStateKeys.threads(),
+      );
+      const listed = listedResponse?.threads.find((thread) => thread.id === threadId);
       return [detail?.thread, listed].some(
-        (thread) => thread?.source === "app" && thread.state === "running",
+        (thread) =>
+          mobileThreadStreamMode(thread, { listSource: listedResponse?.source }) === "run",
       );
     },
     [queryClient],
@@ -1181,7 +1189,10 @@ export function ChatScreen({ initialPairingUrl }: ChatScreenProps = {}) {
         const thread = queryClient.getQueryData<
           Awaited<ReturnType<typeof serverStateQueryFns.thread>>
         >(serverStateKeys.thread(threadId))?.thread;
-        if (thread?.source === "app") {
+        const listedResponse = queryClient.getQueryData<ListThreadsResponse>(
+          serverStateKeys.threads(),
+        );
+        if (mobileThreadStreamMode(thread, { listSource: listedResponse?.source }) !== undefined) {
           requestThreadStreamReconnect(threadId);
           return;
         }
@@ -1687,7 +1698,7 @@ export function ChatScreen({ initialPairingUrl }: ChatScreenProps = {}) {
     ],
   );
 
-  const attachProviderMirrorStream = useCallback(
+  const attachPassiveThreadStream = useCallback(
     (threadId: string) => {
       const current = activeStreamRef.current;
       if (current?.kind === "mirror" && current.threadId === threadId) {
@@ -1764,29 +1775,29 @@ export function ChatScreen({ initialPairingUrl }: ChatScreenProps = {}) {
       activeThreadId === reconnectThreadId ? activeThread : threadsById[reconnectThreadId];
     const reconnectProvider =
       reconnectThread?.provider ?? providerFromThreadId(reconnectThreadId) ?? "codex";
-    if (reconnectProvider === "cursor" || reconnectProvider === "claude") {
-      // Provider threads reconnect as passive mirrors even while "running":
-      // an IDE-driven (hook-reported) run has no app-run stream to resume, and
-      // an interrupted app-run stream cannot be re-entered either way.
-      attachProviderMirrorStream(reconnectThreadId);
+    const reconnectMode = mobileThreadStreamMode(reconnectThread, {
+      listSource: threadsQuery.data?.source,
+      provider: reconnectProvider,
+    });
+    if (reconnectMode === "mirror") {
+      attachPassiveThreadStream(reconnectThreadId);
       return;
     }
-    void attachRunningThreadStream(reconnectThreadId);
+    if (reconnectMode === "run") {
+      void attachRunningThreadStream(reconnectThreadId);
+    }
   }, [
     activeThread,
     activeThreadId,
-    attachProviderMirrorStream,
+    attachPassiveThreadStream,
     attachRunningThreadStream,
     threadStreamReconnectRequest,
+    threadsQuery.data?.source,
     threadsById,
   ]);
 
   useEffect(() => {
-    if (
-      !activeThreadId ||
-      (activeProvider !== "cursor" && activeProvider !== "claude") ||
-      connection !== "connected"
-    ) {
+    if (!activeThreadId || activeThreadStreamMode !== "mirror" || connection !== "connected") {
       return undefined;
     }
     // "running" no longer blocks the mirror: hook-reported IDE activity marks
@@ -1799,7 +1810,7 @@ export function ChatScreen({ initialPairingUrl }: ChatScreenProps = {}) {
       return undefined;
     }
 
-    attachProviderMirrorStream(activeThreadId);
+    attachPassiveThreadStream(activeThreadId);
     return () => {
       const current = activeStreamRef.current;
       if (current?.kind === "mirror" && current.threadId === activeThreadId) {
@@ -1807,10 +1818,9 @@ export function ChatScreen({ initialPairingUrl }: ChatScreenProps = {}) {
       }
     };
   }, [
-    activeProvider,
-    activeThread?.state,
+    activeThreadStreamMode,
     activeThreadId,
-    attachProviderMirrorStream,
+    attachPassiveThreadStream,
     connection,
     detachCurrentStream,
   ]);
@@ -1818,8 +1828,7 @@ export function ChatScreen({ initialPairingUrl }: ChatScreenProps = {}) {
   useEffect(() => {
     if (
       !activeThreadId ||
-      activeThread?.state !== "running" ||
-      activeThread.source !== "app" ||
+      activeThreadStreamMode !== "run" ||
       shouldWaitForStreamCapability ||
       snapshotProtocolPausedThreadsRef.current.has(activeThreadId) ||
       activeStreamRef.current ||
@@ -1830,8 +1839,7 @@ export function ChatScreen({ initialPairingUrl }: ChatScreenProps = {}) {
 
     requestThreadStreamReconnect(activeThreadId);
   }, [
-    activeThread?.source,
-    activeThread?.state,
+    activeThreadStreamMode,
     activeThreadId,
     shouldWaitForStreamCapability,
     threadStreamReconnectRequest,
@@ -2412,7 +2420,7 @@ export function ChatScreen({ initialPairingUrl }: ChatScreenProps = {}) {
           setQueuedInputsState(queryClient, activeThreadId, current, response.queueLength);
         }
         setConnection("connected");
-        if (!activeStreamRef.current && activeThread?.source === "app") {
+        if (!activeStreamRef.current && activeThreadStreamMode) {
           requestThreadStreamReconnect(activeThreadId);
         }
       } catch (caught) {

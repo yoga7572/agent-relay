@@ -2,6 +2,7 @@ import {
   StreamThreadRunEventSchema,
   type QueuedThreadInput,
   type StreamThreadRunEvent,
+  type ThreadSummary,
   type ThreadState,
 } from "codex-relay/api-schema";
 
@@ -28,6 +29,35 @@ export type ThreadSyncRecoveryDecision = {
   protocolFailures: number;
   retry: "delayed" | "immediate";
 };
+
+export type MobileThreadStreamMode = "mirror" | "run";
+
+export function mobileThreadStreamMode(
+  thread: ThreadSummary | undefined,
+  options: {
+    listSource?: "app-server" | "memory";
+    provider?: ThreadSummary["provider"];
+  } = {},
+): MobileThreadStreamMode | undefined {
+  if (!thread) {
+    return undefined;
+  }
+  const provider = options.provider ?? thread.provider ?? "codex";
+  if (provider === "cursor" || provider === "claude") {
+    return "mirror";
+  }
+  if (provider !== "codex" || thread.state !== "running") {
+    return undefined;
+  }
+  if (
+    thread.runtimeOwner === "relay" ||
+    (thread.source === "app" && !thread.runtimeOwner) ||
+    (options.listSource === "app-server" && thread.liveSyncStatus === "live")
+  ) {
+    return "run";
+  }
+  return undefined;
+}
 
 export type ThreadRunStreamHandlers = {
   onEvent: (event: StreamThreadRunEvent) => void;
