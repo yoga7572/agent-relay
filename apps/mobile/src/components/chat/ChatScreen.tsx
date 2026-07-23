@@ -140,7 +140,9 @@ import {
   nextThreadSyncSnapshotBufferSize,
   recoverThreadEventReplayGap,
   startThreadSyncBarrierWatchdog,
+  startThreadSyncProtocolRetry,
   threadSyncEventBeforeAttachmentError,
+  threadSyncRecoveryAfterFailure,
   type BufferedThreadRunStreamEvent,
 } from "@/lib/thread-run-stream";
 import { createThreadStreamCursorStore } from "@/lib/thread-stream-cursor";
@@ -463,6 +465,9 @@ export function ChatScreen({ initialPairingUrl }: ChatScreenProps = {}) {
   const streamCursorReseedRef = useRef(new Set<string>());
   const snapshotProtocolFailuresRef = useRef(new Map<string, number>());
   const snapshotProtocolPausedThreadsRef = useRef(new Set<string>());
+  const snapshotProtocolRetryRef = useRef<{ cancel: () => void; threadId: string } | undefined>(
+    undefined,
+  );
   const messageLoadingLeaseCounterRef = useRef(0);
   const messageLoadingLeaseByThreadRef = useRef(new Map<string, number>());
   const threadStatusPollRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -803,11 +808,23 @@ export function ChatScreen({ initialPairingUrl }: ChatScreenProps = {}) {
     setThreadMessagesLoading(threadId, false);
   }, []);
 
+  const clearSnapshotProtocolRetry = useCallback((threadId?: string) => {
+    const retry = snapshotProtocolRetryRef.current;
+    if (!retry || (threadId && retry.threadId !== threadId)) {
+      return;
+    }
+    snapshotProtocolRetryRef.current = undefined;
+    retry.cancel();
+    snapshotProtocolPausedThreadsRef.current.delete(retry.threadId);
+    snapshotProtocolFailuresRef.current.delete(retry.threadId);
+  }, []);
+
   const detachCurrentStream = useCallback(() => {
+    clearSnapshotProtocolRetry();
     streamGenerationRef.current += 1;
     activeStreamRef.current?.close();
     activeStreamRef.current = undefined;
-  }, []);
+  }, [clearSnapshotProtocolRetry]);
 
   const markStreamActivity = useCallback(() => {
     lastStreamActivityAtRef.current = Date.now();
@@ -1309,19 +1326,42 @@ export function ChatScreen({ initialPairingUrl }: ChatScreenProps = {}) {
         if (activeStreamRef.current?.threadId === threadId) {
           activeStreamRef.current = undefined;
         }
-        const failures = (snapshotProtocolFailuresRef.current.get(threadId) ?? 0) + 1;
-        snapshotProtocolFailuresRef.current.set(threadId, failures);
-        if (failures >= 2) {
+        const recovery = threadSyncRecoveryAfterFailure(
+          snapshotProtocolFailuresRef.current.get(threadId) ?? 0,
+          "protocol",
+        );
+        if (recovery.protocolFailures > 0) {
+          snapshotProtocolFailuresRef.current.set(threadId, recovery.protocolFailures);
+        } else {
+          snapshotProtocolFailuresRef.current.delete(threadId);
+        }
+        if (recovery.retry === "delayed") {
+          clearSnapshotProtocolRetry();
           snapshotProtocolPausedThreadsRef.current.add(threadId);
           threadStreamCursor.reset(threadId);
           setThreadSnapshotErrors((current) =>
             updateThreadSnapshotError(
               current,
               threadId,
-              `${message} Live sync paused after two recovery attempts; tap Retry to try again.`,
+              `${message} Live sync will retry automatically after a short backoff.`,
             ),
           );
           setConnection("connected");
+          const cancel = startThreadSyncProtocolRetry(() => {
+            if (snapshotProtocolRetryRef.current?.threadId === threadId) {
+              snapshotProtocolRetryRef.current = undefined;
+            }
+            snapshotProtocolPausedThreadsRef.current.delete(threadId);
+            snapshotProtocolFailuresRef.current.delete(threadId);
+            if (
+              streamGeneration === streamGenerationRef.current &&
+              screenFocusedRef.current &&
+              chatStore$.activeThreadId.peek() === threadId
+            ) {
+              requestThreadStreamReconnect(threadId);
+            }
+          });
+          snapshotProtocolRetryRef.current = { cancel, threadId };
           return;
         }
         void recoverThreadAfterReplayGap(threadId);
@@ -1330,6 +1370,13 @@ export function ChatScreen({ initialPairingUrl }: ChatScreenProps = {}) {
       const recoverTransportStream = (message: string) => {
         if (recoveringReplayGap || streamGeneration !== streamGenerationRef.current) {
           return;
+        }
+        const recovery = threadSyncRecoveryAfterFailure(
+          snapshotProtocolFailuresRef.current.get(threadId) ?? 0,
+          "transport",
+        );
+        if (recovery.protocolFailures === 0) {
+          snapshotProtocolFailuresRef.current.delete(threadId);
         }
         recoveringReplayGap = true;
         clearBarrierWatchdog();
@@ -1511,6 +1558,7 @@ export function ChatScreen({ initialPairingUrl }: ChatScreenProps = {}) {
                   }
                 }
                 syncPhase = "live";
+                clearSnapshotProtocolRetry(threadId);
                 snapshotProtocolFailuresRef.current.delete(threadId);
                 snapshotProtocolPausedThreadsRef.current.delete(threadId);
                 const currentState = queryClient.getQueryData<ThreadDetailResponse>(
@@ -1621,6 +1669,7 @@ export function ChatScreen({ initialPairingUrl }: ChatScreenProps = {}) {
     [
       beginThreadMessagesLoading,
       canUseBarrierSnapshot,
+      clearSnapshotProtocolRetry,
       clearThreadMessagesLoadingState,
       clearThreadStatusPoll,
       clearQueuedPrompts,
@@ -1791,6 +1840,7 @@ export function ChatScreen({ initialPairingUrl }: ChatScreenProps = {}) {
   const retryThreadSnapshot = useCallback(
     (threadId: string) => {
       if (canUseBarrierSnapshot(threadId)) {
+        clearSnapshotProtocolRetry(threadId);
         snapshotProtocolFailuresRef.current.delete(threadId);
         snapshotProtocolPausedThreadsRef.current.delete(threadId);
         threadStreamCursor.reset(threadId);
@@ -1799,7 +1849,7 @@ export function ChatScreen({ initialPairingUrl }: ChatScreenProps = {}) {
       }
       void syncThreadSnapshot(threadId);
     },
-    [canUseBarrierSnapshot, syncThreadSnapshot, threadStreamCursor],
+    [canUseBarrierSnapshot, clearSnapshotProtocolRetry, syncThreadSnapshot, threadStreamCursor],
   );
 
   const loadWorkspaceChanges = useCallback(

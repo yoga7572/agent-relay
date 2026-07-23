@@ -8,6 +8,8 @@ import {
 export type DecodeStreamPayload = (payload: unknown) => unknown;
 
 export const threadSyncBarrierTimeoutMs = 15_000;
+export const threadSyncProtocolRetryDelayMs = 5_000;
+export const threadSyncProtocolFailureLimit = 2;
 export const threadSyncSnapshotBufferByteLimit = 1024 * 1024;
 
 type ThreadSyncBarrierWatchdogOptions = {
@@ -20,6 +22,11 @@ export type BufferedThreadRunStreamEvent = {
   eventId?: string;
   runtimeId?: string;
   seq?: number;
+};
+
+export type ThreadSyncRecoveryDecision = {
+  protocolFailures: number;
+  retry: "delayed" | "immediate";
 };
 
 export type ThreadRunStreamHandlers = {
@@ -73,6 +80,35 @@ export function startThreadSyncBarrierWatchdog(
   onTimeout: () => void,
   options: ThreadSyncBarrierWatchdogOptions = {},
 ) {
+  return startOneShotTimer(onTimeout, threadSyncBarrierTimeoutMs, options);
+}
+
+export function startThreadSyncProtocolRetry(
+  onRetry: () => void,
+  options: ThreadSyncBarrierWatchdogOptions = {},
+) {
+  return startOneShotTimer(onRetry, threadSyncProtocolRetryDelayMs, options);
+}
+
+export function threadSyncRecoveryAfterFailure(
+  currentProtocolFailures: number,
+  kind: "protocol" | "transport",
+): ThreadSyncRecoveryDecision {
+  if (kind === "transport") {
+    return { protocolFailures: 0, retry: "immediate" };
+  }
+  const protocolFailures = currentProtocolFailures + 1;
+  if (protocolFailures >= threadSyncProtocolFailureLimit) {
+    return { protocolFailures: 0, retry: "delayed" };
+  }
+  return { protocolFailures, retry: "immediate" };
+}
+
+function startOneShotTimer(
+  callback: () => void,
+  timeoutMs: number,
+  options: ThreadSyncBarrierWatchdogOptions,
+) {
   const scheduleTimeout =
     options.scheduleTimeout ??
     ((callback: () => void, timeoutMs: number) => setTimeout(callback, timeoutMs));
@@ -85,8 +121,8 @@ export function startThreadSyncBarrierWatchdog(
       return;
     }
     active = false;
-    onTimeout();
-  }, threadSyncBarrierTimeoutMs);
+    callback();
+  }, timeoutMs);
 
   return () => {
     if (!active) {

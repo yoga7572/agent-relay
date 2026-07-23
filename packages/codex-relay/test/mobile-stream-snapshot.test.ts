@@ -4,8 +4,11 @@ import {
   eventsAfterThreadSnapshot,
   nextThreadSyncSnapshotBufferSize,
   startThreadSyncBarrierWatchdog,
+  startThreadSyncProtocolRetry,
   threadSyncBarrierTimeoutMs,
   threadSyncEventBeforeAttachmentError,
+  threadSyncProtocolRetryDelayMs,
+  threadSyncRecoveryAfterFailure,
   threadSyncSnapshotBufferByteLimit,
 } from "../../../apps/mobile/src/lib/thread-run-stream.js";
 import { mergeThreadStreamDelta } from "../../../apps/mobile/src/lib/thread-stream-delta.js";
@@ -28,6 +31,33 @@ describe("mobile stream snapshot reconciliation", () => {
     scheduled?.();
     expect(cancelTimeout).toHaveBeenCalledWith("barrier-timer");
     expect(onTimeout).not.toHaveBeenCalled();
+  });
+
+  it("backs off repeated protocol failures without permanently pausing recovery", () => {
+    expect(threadSyncRecoveryAfterFailure(0, "protocol")).toEqual({
+      protocolFailures: 1,
+      retry: "immediate",
+    });
+    expect(threadSyncRecoveryAfterFailure(1, "transport")).toEqual({
+      protocolFailures: 0,
+      retry: "immediate",
+    });
+    expect(threadSyncRecoveryAfterFailure(1, "protocol")).toEqual({
+      protocolFailures: 0,
+      retry: "delayed",
+    });
+
+    let scheduled: (() => void) | undefined;
+    const onRetry = vi.fn<() => void>();
+    startThreadSyncProtocolRetry(onRetry, {
+      scheduleTimeout(callback, timeoutMs) {
+        expect(timeoutMs).toBe(threadSyncProtocolRetryDelayMs);
+        scheduled = callback;
+        return "protocol-retry-timer";
+      },
+    });
+    scheduled?.();
+    expect(onRetry).toHaveBeenCalledOnce();
   });
 
   it("rejects overflow errors before the attachment barrier", () => {
