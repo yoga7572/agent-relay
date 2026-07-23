@@ -24,6 +24,7 @@ import { Icon } from "@/components/ui/icon";
 import { Text as UiText } from "@/components/ui/text";
 import { Colors, Fonts, Spacing } from "@/constants/theme";
 import { hapticSelection } from "@/lib/haptics";
+import { workspaceName } from "@/lib/workspace-name";
 
 import { HighlightedCodeBlock } from "../MessageBubble";
 import { GitWorktreePanel } from "./GitWorktreePanel";
@@ -306,7 +307,7 @@ function DiffActions({
           branches={changes.branches}
           currentBranch={currentBranch}
           disabled={isActionDisabled}
-          workspaceName={workspaceDisplayName(changes.workspacePath)}
+          workspaceName={workspaceName(changes.workspacePath) ?? changes.workspacePath}
           onCheckoutBranch={onCheckoutBranch}
         />
       ) : null}
@@ -774,11 +775,6 @@ function PreviewControlButton({
 
 function errorMessage(error: unknown) {
   return error instanceof Error ? error.message : String(error);
-}
-
-function workspaceDisplayName(workspacePath: string) {
-  const parts = workspacePath.split("/").filter(Boolean);
-  return parts.at(-1) ?? workspacePath;
 }
 
 const gitPreviewLayoutTransition = LinearTransition.duration(180);

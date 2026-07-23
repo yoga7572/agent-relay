@@ -22,6 +22,7 @@ import {
   removeWorkspaceWorktree,
 } from "@/lib/codex-relay-api";
 import { hapticSelection } from "@/lib/haptics";
+import { workspaceName } from "@/lib/workspace-name";
 import {
   createWorkspaceWorktreeRequest,
   pruneWorkspaceWorktreesRequest,
@@ -287,7 +288,7 @@ export function GitWorktreePanel({
 
       <AppBottomSheet
         title="Create Worktree"
-        subtitle={workspaceDisplayName(selectedWorkspacePath)}
+        subtitle={workspaceName(selectedWorkspacePath) ?? selectedWorkspacePath}
         onClose={() => setSheetOpen(false)}
         visible={isSheetOpen}
       >
@@ -486,10 +487,6 @@ function WorktreeCard({
 
 function defaultWorktreePath(workspacePath: string) {
   return `${workspacePath.replace(/\/+$/, "")}-worktree`;
-}
-
-function workspaceDisplayName(workspacePath: string) {
-  return workspacePath.split("/").filter(Boolean).at(-1) ?? workspacePath;
 }
 
 function sameWorkspacePath(left: string, right: string) {

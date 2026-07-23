@@ -76,6 +76,7 @@ import {
   setThreadsState,
 } from "@/lib/server-state";
 import { evaluateRelayVersion, type RelayVersionCompatibility } from "@/lib/version-policy";
+import { workspaceName } from "@/lib/workspace-name";
 import {
   chatStore$,
   requestThreadStreamReconnect,
@@ -1722,7 +1723,7 @@ function WorkspaceBrowserModal({
               </Pressable>
               <View style={styles.workspaceLocation}>
                 <Text style={styles.workspaceLocationTitle} numberOfLines={1}>
-                  {projectName(currentBrowserPath)}
+                  {workspaceName(currentBrowserPath) ?? "codex-relay"}
                 </Text>
                 <Text style={styles.workspaceLocationPath} numberOfLines={1}>
                   {currentBrowserPath ?? "codex-relay"}
@@ -1794,7 +1795,7 @@ function WorkspaceBrowserModal({
               onPress={() => void onCreateThread(currentBrowserPath, selectedProvider)}
               selected
               title="New Chat Here"
-              subtitle={projectName(currentBrowserPath)}
+              subtitle={workspaceName(currentBrowserPath) ?? "codex-relay"}
             />
           </View>
         </View>
@@ -1936,7 +1937,7 @@ function buildDrawerRows(
   >();
 
   for (const thread of threads) {
-    const title = projectName(thread.cwd);
+    const title = workspaceName(thread.cwd) ?? "codex-relay";
     const key = thread.cwd ?? title;
     const group = groups.get(key);
     if (group) {
@@ -2076,15 +2077,6 @@ function threadMatchesSearch(thread: ThreadSummary, normalizedQuery: string) {
 
 function normalizeSearchValue(value: string | undefined) {
   return (value ?? "").trim().toLocaleLowerCase();
-}
-
-function projectName(cwd: string | undefined) {
-  if (!cwd) {
-    return "codex-relay";
-  }
-
-  const parts = cwd.split("/").filter(Boolean);
-  return parts.at(-1) ?? cwd;
 }
 
 function formatRelativeTime(value: string) {
