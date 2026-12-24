@@ -1,5 +1,5 @@
 name: Feature request
-description: Suggest an improvement for Codex Relay.
+description: Suggest an improvement for Agent Relay.
 title: "[Feature]: "
 labels: ["enhancement"]
 body:
@@ -25,7 +25,7 @@ body:
     id: proposal
     attributes:
       label: Proposal
-      description: What would you like Codex Relay to change or add?
+      description: What would you like Agent Relay to change or add?
     validations:
       required: true
   - type: textarea

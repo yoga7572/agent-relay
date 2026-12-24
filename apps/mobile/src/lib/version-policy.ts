@@ -4,7 +4,7 @@ import type { VersionResponse } from "codex-relay/api-schema";
 export const relayCompatibilityPolicy = {
   packageVersion: "1.4.0",
 } as const;
-export const relayUpdateCommand = `npx codex-relay@${relayCompatibilityPolicy.packageVersion}`;
+export const relayUpdateCommand = "git pull && pnpm install && pnpm dev";
 
 export type RelayVersionCompatibility =
   | {

@@ -1,0 +1,37 @@
+Agent Relay
+Copyright 2026 yoga7572 (Lambsmall Studio), for the additions and modifications
+made in this fork.
+
+This product is a modified version of Codex Relay
+(https://github.com/gronxb/codex-relay),
+Copyright 2026 Codex Relay contributors,
+licensed under the Apache License, Version 2.0.
+
+The fork is distributed under the same license; see LICENSE. The original
+copyright and license texts in LICENSE, packages/codex-relay/LICENSE and
+packages/react-native-direct-fetch/LICENSE are unchanged.
+
+Prominent changes made in this fork, relative to upstream 1.4.0:
+
+- Provider layer (packages/codex-relay/src/agent-providers): Claude Code and
+  Cursor sessions next to Codex, with prefixed thread ids, a unified model
+  catalog and skill discovery, Cursor turns over the Agent Client Protocol, and
+  read-only mirroring of local Claude Code / Cursor transcripts and hooks.
+- Mobile app: provider picker and badges, thread fork/rename/review/archive,
+  goal controls, git worktree management, document and web-preview screenshot
+  attachments, extension management, and pairing recovery messages.
+- Sync: persisted thread events with reconnect cursors, snapshot barriers,
+  a durable input queue, cross-client presence, and streaming of reasoning,
+  command, file and MCP progress.
+- Codex runtime: opt-in Codex Desktop sync canary, managed daemon support,
+  loopback-only app-server transport checks, stale socket recovery, loading of
+  the active custom provider's API key, and a `doctor` command.
+- Server: app.ts split into domain modules, and vendored app-server JSON
+  schemas with a protocol drift test.
+- Branding and distribution: renamed to Agent Relay, new bundle identifier and
+  icons, upstream store links, screenshots, demo media and npm release workflow
+  removed.
+
+Files under .agents/skills and apps/mobile/.agents/skills were included in the
+upstream repository and remain under the licenses stated in those directories
+where one is given.

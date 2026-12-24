@@ -3,7 +3,7 @@ import type { ConfigContext, ExpoConfig } from "expo/config";
 export default function appConfig(_context: ConfigContext): ExpoConfig {
   return {
     name: "Agent Relay",
-    slug: "codex-relay",
+    slug: "agent-relay",
     version: "1.4.0",
     orientation: "portrait",
     icon: "./assets/images/icon.png",
@@ -114,7 +114,7 @@ export default function appConfig(_context: ConfigContext): ExpoConfig {
     extra: {
       router: {},
       eas: {
-        projectId: "6659e28f-2ac7-4055-8f56-7b4ca5e65847",
+        projectId: process.env.EXPO_PUBLIC_EAS_PROJECT_ID,
       },
     },
   };

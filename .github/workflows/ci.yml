@@ -1,7 +1,3 @@
-# DRAFT: move to .github/workflows/ci.yml to activate.
-# Blocked by local loop-redline-guard (.github/ is a protected path);
-# requires a manual copy by the repo owner:
-#   mkdir -p .github/workflows && cp docs/ci-workflow.draft.yml .github/workflows/ci.yml
 name: CI
 
 on:
@@ -20,13 +16,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
-        with:
-          version: 10
       - uses: actions/setup-node@v4
         with:
           node-version: 24
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter codex-relay build
       - run: pnpm typecheck
       - run: pnpm lint
       - name: Unit tests

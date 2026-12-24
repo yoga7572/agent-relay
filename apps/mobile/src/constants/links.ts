@@ -1,4 +1,4 @@
-export const codexRelayRepositoryLabel = "github.com/gronxb/codex-relay";
-export const codexRelayRepositoryUrl = "https://github.com/gronxb/codex-relay";
-export const codexRelaySponsorLabel = "github.com/sponsors/gronxb";
-export const codexRelaySponsorUrl = "https://github.com/sponsors/gronxb";
+export const agentRelayRepositoryLabel = "github.com/yoga7572/agent-relay";
+export const agentRelayRepositoryUrl = "https://github.com/yoga7572/agent-relay";
+export const upstreamRepositoryLabel = "github.com/gronxb/codex-relay";
+export const upstreamRepositoryUrl = "https://github.com/gronxb/codex-relay";

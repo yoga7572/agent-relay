@@ -1,6 +1,6 @@
 # Multi-Provider（Claude / Cursor）架构说明
 
-Fork 目标：在 Codex Relay 的既有会话协议上，把 Claude Code 与 Cursor CLI 接成同一部手机 App 里的可切换 provider。
+Fork 目标：在上游 Codex Relay（gronxb/codex-relay）的既有会话协议上，把 Claude Code 与 Cursor CLI 接成同一部手机 App 里的可切换 provider。
 
 ## 设计
 
@@ -29,16 +29,16 @@ Fork 目标：在 Codex Relay 的既有会话协议上，把 Claude Code 与 Cur
 - 真机数据 smoke：本地起 server 后 `/v1/threads` 列出 51 条真实历史（30 claude + 21 cursor），detail 正常回放中文转录。
 - live turn 链路：SSE created→delta→completed 全链在 fake provider 集成测试覆盖；Cursor ACP 有独立协议 fixture 覆盖 initialize/auth/new/prompt/permission/question/plan/todos/task/image/cancel。真实 CLI turn 仍因两个 CLI 未登录（`cursor-agent` Not logged in、`claude` OAuth expired）走到干净错误。
 - Cursor IDE mirror：fixture 实测文件增量 append → 250ms tail → `thread.message.created` SSE；系统标签清洗、重试去重与取消 watcher 均有回归测试。
-- Cursor 可见内容：真实 transcript smoke 已确认 `Explored SKILL.md`、`Ran Check resume skill provenance and git state`、`Audit upgrade diff` 分别映射为 toolActivity / commandExecution / subagentAction，而不是把 tool JSON 或系统包装直接展示给用户。
+- Cursor 可见内容：真实 transcript smoke 已确认 读取技能文件、执行命令、子代理任务分别映射为 toolActivity / commandExecution / subagentAction，而不是把 tool JSON 或系统包装直接展示给用户。
 - **服务端 E2E（真实数据形态，2026-07-20 晚）**：复制真实 Cursor IDE transcript 与 Claude 会话到临时 projects 布局，走真 `createApp` HTTP 层 15/15 断言通过——列表合并、标题/消息系统标签清洗、被动镜像 SSE 在文件 append 后 ≤500ms 送达（Cursor 与 Claude 双向验证）。
-- **Codex 走 自定义网关**：网关 `/v1/responses` 直探 200 + 流式响应正常；`CODEX_RELAY_LIVE_APP_SERVER_TEST=1` 真 app-server turn 测试通过（prompt→SSE→mobile reducer 全链 `relay-live-ok` 回显），即 relay→app-server→自定义网关整链可用，仅剩真机屏幕点验。
+- **Codex 走自定义网关**：网关 `/v1/responses` 直探 200 + 流式响应正常；`CODEX_RELAY_LIVE_APP_SERVER_TEST=1` 真 app-server turn 测试通过（prompt→SSE→mobile reducer 全链 `relay-live-ok` 回显），即 relay→app-server→自定义网关整链可用，仅剩真机屏幕点验。
 - **共享 socket 模式**：两个独立 app-server client attach 同一 unix socket、共享线程并互收 `thread/started` 通知的 live 测试通过；陈旧 socket 文件（crash 残留）曾导致 ECONNREFUSED + 手动删文件，现已在 relay 内自愈（见下）并带回归测试，毒化 socket 连跑 3 次 live 全绿。
 
 ## Cursor Hooks 观察者（2026-07-20 落地）
 
 研究结论「Hooks 观察 + ACP 控制」中的 Hooks 半边已落地：
 
-- **转发链**：`~/.cursor/hooks.json`（已备份原文件，保留 Clawd 条目）注册 `scripts/cursor-hook-forward.sh`，监听 sessionStart / sessionEnd / beforeSubmitPrompt / postToolUse / postToolUseFailure / afterAgentResponse / afterAgentThought / stop。脚本先回 `{}` 再后台 curl，relay 挂了也绝不阻塞 IDE agent loop。
+- **转发链**：`~/.cursor/hooks.json`注册 `scripts/hook-forward.sh`，监听 sessionStart / sessionEnd / beforeSubmitPrompt / postToolUse / postToolUseFailure / afterAgentResponse / afterAgentThought / stop。脚本先回 `{}` 再后台 curl，relay 挂了也绝不阻塞 IDE agent loop。
 - **ingest 端点**：`POST /v1/hooks/:provider`，豁免配对鉴权但要求 `x-codex-relay-hook-secret` 与本地 `hook-secret` 文件（0600，随 relay 首启生成）一致；坏 secret 401，未配置 404。
 - **provider 侧**：`CursorProvider.notifyHookEvent` 维护 per-conversation 活跃状态（30min TTL 防 stop 丢失导致卡 running）、缓存 IDE 上报的 transcript 路径（覆盖 projectsDir 扫不到的会话）、并 poke 活跃镜像立即拉增量（不再等 250ms 轮询）。
 - **手机侧**：线程列表/详情把 hook 活跃 overlay 成 `running`（不污染 app-run 生命周期记账）；正在 IDE 里跑的会话打开即挂被动镜像，仅当该线程自己的 app-run 流在挂时才跳过。
@@ -56,25 +56,11 @@ Fork 目标：在 Codex Relay 的既有会话协议上，把 Claude Code 与 Cur
 - **cursor-agent CLI（手机发起 turn 的通道）**：**不支持 BYOK**。官方论坛员工明确答复（2026-01-17，6 月 GLM 帖再次确认）：CLI 只认 Cursor 账号订阅；额度尽只能开 usage-based 或等刷新。Cloud Agents 同样不支持。
 - **对 relay 的影响**：IDE→手机镜像链（hooks + tail）不依赖 CLI 额度；IDE 切 BYOK 继续干活时手机照常实时看。只有手机主动发起的 Cursor turn 吃 CLI 账号额度。
 
-## Gap（需用户动作 / 后续切片）
+## 已知限制
 
-4. Claude thinking delta 暂不渲染为独立消息（v1 忽略）。
-5. 运行中 provider 线程不支持中途 queue 输入（codex 独有能力）。
-6. Cursor IDE → 手机现为实时只读镜像；手机 → 当前已打开的 Cursor Window 不能注入同一条运行中 turn（Cursor 尚无公开 IDE attach/steer API）。手机可控会话走独立 ACP `session/new|load`，UI 后续需明确区分 IDE Mirror 与 Mac Agent。
-
-## 技术债清偿记录（2026-07-20/21 清债波）
-
-- **Claude hooks 观察者**：与 Cursor 同管线（`hook-forward.sh claude`）；注册脚本 `scripts/install-claude-hooks.py` 由 owner 手动执行（settings.json 受守卫保护）。
-- **死代码**：Cursor pre-ACP print 模式（`CURSOR_AGENT_MODE=legacy`）整体移除；CLI 不再打印指向上游 npm 包的 `npx codex-relay@latest` 提示。
-- **协议防漂移**：`protocol/` vendor codex-cli 0.144.5 的 app-server JSON schema，`test/protocol-drift.test.ts` 机器强制"relay 发的每个方法必须存在于 schema"；CLI 升级后跑 `pnpm generate:protocol` 再跑测试即可发现 drift。
-- **服务端拆分**：app.ts 从 9655 行降到 3646 行（-62%），按域拆出 workspace-ops / rollout-history / message-content / http-errors / web-preview / app-server-mapping / thread-store / sse / run-options / request-auth / app-server-runs 十一个模块，`createApp` 签名与行为零变更（280 tests 全程绿）。
-- **移动端流生命周期收口**：ChatScreen 四个散落 ref（closeStreamRef / mirroredProviderThreadIdRef / runStreamThreadIdRef / streamGeneration 的清理组合）合并为单一 `activeStreamRef = {kind: run|mirror, threadId, close}`，挂接/守卫/清理点不再可能漂移。
-
-### 2026-07-21 过夜与收尾
-
-- **B1**：Cursor `afterAgentThought` 缓存已驱动中文 thinking 与 chat 拆分（`39d5a57`）。
-- **B3/B4**：用户可见品牌已统一为 Agent Relay；401/加密失同步已有重新配对 toast（`9ee7c02`, `36e30b6`）。
-- **B5**：fork 分支 CI 已启用 typecheck / lint / Vitest（`b9d6017`）。
+1. Claude thinking delta 暂不渲染为独立消息（v1 忽略）。
+2. 运行中 provider 线程不支持中途 queue 输入（codex 独有能力）。
+3. Cursor IDE → 手机现为实时只读镜像；手机 → 当前已打开的 Cursor Window 不能注入同一条运行中 turn（Cursor 尚无公开 IDE attach/steer API）。手机可控会话走独立 ACP `session/new|load`，UI 后续需明确区分 IDE Mirror 与 Mac Agent。
 
 ## 进程持久化 / tmux
 

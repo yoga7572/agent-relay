@@ -4073,7 +4073,7 @@ function scannerPairingFailureMessage(error: unknown) {
 }
 
 const invalidPairingQrAlertMessage =
-  "Run npx codex-relay@latest on your computer, then scan the QR shown there.";
+  "Run pnpm dev in your Agent Relay checkout, then scan the QR shown there.";
 
 const pairingFailureAlertMessage =
   "Use the same Wi-Fi on your phone and computer. If that is not possible, turn on Tailscale on both devices and scan again.";
@@ -4095,8 +4095,8 @@ function delay(ms: number) {
 function approvalCommand(approvalCode: string, serverUrl?: string) {
   const port = approvalPort(serverUrl);
   return port && port !== "8787"
-    ? `PORT=${port} npx codex-relay@latest approve ${approvalCode}`
-    : `npx codex-relay@latest approve ${approvalCode}`;
+    ? `PORT=${port} pnpm codex-relay:cli approve ${approvalCode}`
+    : `pnpm codex-relay:cli approve ${approvalCode}`;
 }
 
 function approvalMessage(approvalCode: string, serverUrl?: string) {

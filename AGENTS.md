@@ -6,7 +6,7 @@ This pnpm monorepo contains a mobile Codex client backed by a local server. `app
 
 ## Build, Test, and Development Commands
 
-- `pnpm install`: install workspace dependencies with pnpm 10.
+- `pnpm install`: install workspace dependencies with the pnpm version pinned in `package.json`.
 - `pnpm dev`: run the local server with `tsx watch`; it listens on port `8787`.
 - `pnpm dev:server`: run the local server with `tsx watch`; it listens on port `8787`.
 - `pnpm dev:mobile`: start Expo Metro for a development client.

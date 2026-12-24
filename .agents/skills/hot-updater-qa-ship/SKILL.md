@@ -1,6 +1,6 @@
 ---
 name: hot-updater-qa-ship
-description: Deploy the current Modex iOS app version with Hot Updater for QA-only delivery. Use when the user invokes $hot-updater-qa-ship or asks to ship the current iOS OTA to one target cohort only, with rollout 0.
+description: Deploy the current Agent Relay iOS app version with Hot Updater for QA-only delivery. Use when the user invokes $hot-updater-qa-ship or asks to ship the current iOS OTA to one target cohort only, with rollout 0.
 allowed-tools: Bash(pnpm:*)
 ---
 

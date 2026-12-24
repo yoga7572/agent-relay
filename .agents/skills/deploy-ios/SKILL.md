@@ -1,6 +1,6 @@
 ---
 name: deploy-ios
-description: Deploy the Modex/Codex Relay mobile app iOS OTA update with Hot Updater. Use when the user invokes $deploy-ios or asks to deploy the current iOS app version from apps/mobile.
+description: Deploy the Agent Relay mobile app iOS OTA update with Hot Updater. Use when the user invokes $deploy-ios or asks to deploy the current iOS app version from apps/mobile.
 allowed-tools: Bash(pnpm:*)
 ---
 

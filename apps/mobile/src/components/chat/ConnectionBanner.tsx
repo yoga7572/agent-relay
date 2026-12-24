@@ -113,7 +113,7 @@ export function ConnectionBanner({
               label="1"
               title="Start the relay"
               body="Open Terminal on your computer and run:"
-              command="npx codex-relay@latest"
+              command="pnpm dev"
             />
             <PairingStep
               icon="workspace"

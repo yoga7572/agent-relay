@@ -1,8 +1,8 @@
-# Codex Relay Design System
+# Agent Relay Design System
 
 ## 1. Atmosphere & Identity
 
-Codex Relay feels like a compact remote command surface: dark, dense, and quiet,
+Agent Relay feels like a compact remote command surface: dark, dense, and quiet,
 with enough chrome to make phone-sized work feel controlled instead of cramped.
 The signature is practical instrument-panel layering: dark surfaces, subtle
 translucent controls, and monospace URL/code details.

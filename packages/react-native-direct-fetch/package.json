@@ -2,7 +2,7 @@
   "name": "react-native-direct-fetch",
   "version": "0.1.0",
   "private": true,
-  "description": "Codex Relay direct local-network fetch transport.",
+  "description": "Direct local-network fetch transport.",
   "keywords": [
     "react-native",
     "react-native-direct-fetch"

@@ -2,7 +2,7 @@
 
 ## Our Pledge
 
-We want Codex Relay to be a practical, welcoming project for people building
+We want Agent Relay to be a practical, welcoming project for people building
 local-first Codex workflows. Everyone who participates in this community is
 expected to treat others with respect, patience, and good intent.
 
@@ -44,4 +44,4 @@ as much confidentiality as the situation allows.
 ## Scope
 
 This code of conduct applies to this repository and related project spaces where
-people represent or discuss Codex Relay.
+people represent or discuss Agent Relay.

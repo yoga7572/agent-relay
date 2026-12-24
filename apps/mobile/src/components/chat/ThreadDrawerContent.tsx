@@ -45,7 +45,7 @@ import { Button } from "@/components/ui/button";
 import type { AppIconName } from "@/components/ui/icon";
 import { Icon } from "@/components/ui/icon";
 import { Text } from "@/components/ui/text";
-import { codexRelayRepositoryUrl } from "@/constants/links";
+import { agentRelayRepositoryUrl } from "@/constants/links";
 import { Fonts } from "@/constants/theme";
 import { useTheme } from "@/hooks/use-theme";
 import { providerFromThreadId, providerLabel, providerTint } from "@/lib/agent-provider";
@@ -942,7 +942,7 @@ function DrawerFooter({
       <Pressable
         accessibilityRole="link"
         accessibilityLabel="Open Agent Relay GitHub repository"
-        onPress={() => void Linking.openURL(codexRelayRepositoryUrl)}
+        onPress={() => void Linking.openURL(agentRelayRepositoryUrl)}
         style={styles.repositoryFooter}
       >
         {({ pressed }) => (

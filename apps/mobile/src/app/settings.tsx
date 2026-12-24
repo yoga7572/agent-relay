@@ -2,7 +2,6 @@ import { HotUpdater } from "@hot-updater/react-native";
 import { useSelector } from "@legendapp/state/react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { router } from "expo-router";
-import { Heart } from "lucide-react-native";
 import { useEffect, useRef, useState } from "react";
 import { Alert, Linking, Pressable, ScrollView, Switch, View } from "react-native";
 import Animated, { FadeIn, FadeOut, LinearTransition } from "react-native-reanimated";
@@ -13,10 +12,10 @@ import { FaGithub } from "@/assets/icons/fa";
 import { ThemedText } from "@/components/themed-text";
 import { Icon } from "@/components/ui/icon";
 import {
-  codexRelayRepositoryLabel,
-  codexRelayRepositoryUrl,
-  codexRelaySponsorLabel,
-  codexRelaySponsorUrl,
+  agentRelayRepositoryLabel,
+  agentRelayRepositoryUrl,
+  upstreamRepositoryLabel,
+  upstreamRepositoryUrl,
 } from "@/constants/links";
 import { Colors, Fonts, MaxContentWidth, Spacing } from "@/constants/theme";
 import {
@@ -493,7 +492,7 @@ export default function SettingsScreen() {
               <Pressable
                 accessibilityRole="link"
                 accessibilityLabel="Open Agent Relay GitHub repository"
-                onPress={() => openProjectLink(codexRelayRepositoryUrl)}
+                onPress={() => openProjectLink(agentRelayRepositoryUrl)}
                 style={({ pressed }) => [styles.projectLinkRow, pressed && styles.pressed]}
               >
                 <View style={styles.projectLinkIcon}>
@@ -509,23 +508,23 @@ export default function SettingsScreen() {
                     style={styles.projectLinkSubtitle}
                     numberOfLines={1}
                   >
-                    {codexRelayRepositoryLabel}
+                    {agentRelayRepositoryLabel}
                   </ThemedText>
                 </View>
                 <Icon name="externalLink" size={15} tintColor={Colors.dark.textSecondary} />
               </Pressable>
               <Pressable
                 accessibilityRole="link"
-                accessibilityLabel="Open gronxb GitHub Sponsors"
-                onPress={() => openProjectLink(codexRelaySponsorUrl)}
+                accessibilityLabel="Open the upstream project repository"
+                onPress={() => openProjectLink(upstreamRepositoryUrl)}
                 style={({ pressed }) => [styles.projectLinkRow, pressed && styles.pressed]}
               >
-                <View style={[styles.projectLinkIcon, styles.projectLinkIconSponsor]}>
-                  <Heart size={16} color="#FF9FC0" fill="#FF9FC0" />
+                <View style={styles.projectLinkIcon}>
+                  <FaGithub size={17} color={Colors.dark.text} />
                 </View>
                 <View style={styles.projectLinkCopy}>
                   <ThemedText type="smallBold" style={styles.projectLinkTitle}>
-                    Sponsor
+                    Upstream project
                   </ThemedText>
                   <ThemedText
                     type="code"
@@ -533,7 +532,7 @@ export default function SettingsScreen() {
                     style={styles.projectLinkSubtitle}
                     numberOfLines={1}
                   >
-                    {codexRelaySponsorLabel}
+                    {upstreamRepositoryLabel}
                   </ThemedText>
                 </View>
                 <Icon name="externalLink" size={15} tintColor={Colors.dark.textSecondary} />
@@ -1589,10 +1588,6 @@ const styles = StyleSheet.create({
     height: 30,
     justifyContent: "center",
     width: 30,
-  },
-  projectLinkIconSponsor: {
-    backgroundColor: "rgba(255, 159, 192, 0.12)",
-    borderColor: "rgba(255, 159, 192, 0.22)",
   },
   projectLinkCopy: {
     flex: 1,

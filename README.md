@@ -1,253 +1,157 @@
-# Codex Relay
+# Agent Relay
 
-<p align="center">
-  <strong>Use Codex from your phone while the real work stays on your computer.</strong>
+<p>
+  <img src="./apps/mobile/assets/images/icon.png" alt="Agent Relay icon" width="96" />
 </p>
 
-Codex Relay is a mobile companion for the Codex CLI. It runs a local relay
-server in your workspace, pairs with the mobile app over your own network, and
-lets you follow or steer Codex sessions from your phone.
+Follow and steer coding agents running on your computer from your phone. Agent
+Relay is a local relay server plus an Expo / React Native app.
 
-Codex Relay is an independent project. It is not affiliated with, endorsed by,
-or sponsored by OpenAI or the OpenAI Codex team.
+This is a personal fork of [gronxb/codex-relay](https://github.com/gronxb/codex-relay),
+maintained by [yoga7572](https://github.com/yoga7572) (Lambsmall Studio). The
+relay server, the pairing flow, and the original mobile app come from upstream.
+The fork is independent: it is not an official Codex Relay build, and it is not
+affiliated with or endorsed by the upstream maintainers, OpenAI, Anthropic, or
+Cursor.
 
-The project is intentionally local-first. Your code, shell, git state, and
-Codex CLI session stay on your computer; the phone talks to the relay that you
-run.
+## What this fork adds
 
-## What It Does
+- **More than one provider.** Claude Code and Cursor threads appear next to
+  Codex threads in the same app. Thread ids carry a `claude:` or `cursor:`
+  prefix, and the server routes on it. Cursor turns use the Agent Client
+  Protocol; Claude turns use the CLI's bidirectional stream-json mode.
+- **Live mirroring.** Claude Code and Cursor sessions you run on the computer
+  are mirrored read-only to the phone by following their local transcripts, with
+  optional editor hooks for faster updates.
+- **Phone sync that survives reconnects.** Thread events are persisted with
+  replay cursors, queued input is durable, and the app shows which client is
+  driving a turn.
+- **More control from the phone.** Fork, rename, review, and archive threads;
+  manage git worktrees; attach documents and web-preview screenshots.
+- **`doctor` command.** Checks whether the Codex, Claude, and Cursor CLIs are
+  installed and signed in.
 
-- Stream Codex output from a local workspace to a paired mobile app.
-- Send prompts, continue threads, and respond when Codex needs input.
-- Review active threads, queued inputs, approvals, and workspace state.
-- Preview git changes, local web output, files, and terminal surfaces from
-  mobile.
-- Choose separate turn-complete and action-required push notifications.
-- Keep pairing and session data under your local relay state.
+See [docs/MULTI-PROVIDER.md](./docs/MULTI-PROVIDER.md) (in Chinese) for the
+provider design and [NOTICE](./NOTICE) for the full list of changes.
 
-## Quick Start
+## Status
 
-### Requirements
+- There is no published build: no npm package, App Store listing, or Play Store
+  listing. You run the server from this repository and build the app yourself.
+  `npx codex-relay` installs the upstream package, not this fork.
+- Claude and Cursor turns are covered by tests that use fake providers and
+  protocol fixtures. Starting a turn from the phone against the real, signed-in
+  CLIs has not been verified end to end.
+- A Cursor session that is open in the IDE is read-only on the phone. Turns you
+  start from the phone run in a separate ACP session.
+- Codex Desktop sync is an opt-in canary and is off by default.
+- Development happened on macOS. The hook forwarder script uses macOS paths.
 
-- Node.js 22.14 or newer
-- Codex CLI installed and signed in
-- Codex Relay on your phone
-- A network path from your phone to your computer
+## Quick start
 
-### 1. Start the relay
-
-From the workspace where you want Codex to work:
-
-```sh
-npx codex-relay@latest
-```
-
-The relay prints a QR code, a mobile URL, and a `codex-relay://pair...` pairing
-link.
-
-### 2. Pair the app
-
-Open the mobile app and scan the QR code printed by the relay. If scanning is
-not available, paste the full `codex-relay://pair...` link into the app.
-
-When the app shows an approval code, approve it from your computer:
-
-```sh
-npx codex-relay@latest approve XXXX-XXXX
-```
-
-Your phone can now talk to your local Codex session.
-
-### 3. Optional: share live sessions with Codex Desktop and your terminal
-
-The default relay uses its own Codex app-server process and never overrides the binary used by Codex Desktop. The legacy `--codex-desktop` flag now only clears old Desktop overrides and starts this safe private mode:
+You need Node.js 22.14 or newer, pnpm (the version is pinned in `package.json`),
+and at least one of the Codex, Claude Code, or Cursor Agent CLIs, signed in.
 
 ```sh
-pnpm --filter codex-relay dev -- --codex-desktop
+git clone https://github.com/yoga7572/agent-relay.git
+cd agent-relay
+pnpm install
+pnpm --filter codex-relay build   # the app and some tests import the built API schema
+pnpm dev                          # starts the relay and prints a pairing QR code
 ```
 
-Desktop sharing remains disabled until an explicit compatibility canary enables the managed daemon. Agent Relay never quits or restarts Codex Desktop automatically.
-
-Agent Relay uses the same custom provider as Codex App/CLI. It reads the active `model_provider` and its `env_key` from `~/.codex/config.toml`, then loads only that key from the mode-0600 `~/.codex/.env` before starting or attaching app-server. Provider secret values are never copied into logs or diagnostics.
-
-If you only need mobile and a terminal TUI to share a relay-owned app-server, start the relay with:
+`pnpm dev` runs the relay under a watchdog that restarts it. To run the CLI
+directly, and to choose the workspace the agents work in:
 
 ```sh
-npx codex-relay@latest --shared-app-server
+CODEX_RELAY_WORKSPACE_PATH=/path/to/project pnpm codex-relay:cli
 ```
 
-When a shared app-server is already running, the relay attaches to it instead of starting another one. If the relay's own socket connection resets, it reconnects without deliberately stopping the shared app-server.
+### Build the mobile app
 
-Then attach a new terminal TUI. On macOS, Linux, or WSL:
+The app needs a native development build; Expo Go is not enough.
 
 ```sh
-codex resume --remote unix://
+pnpm dev:mobile:ios       # or: pnpm dev:mobile:android
 ```
 
-On native Windows:
+The bundle id is `studio.lambsmall.agentrelay`. Change it in
+`apps/mobile/app.config.ts` to one your own signing team can use.
 
-```powershell
-codex resume --remote ws://127.0.0.1:8788
-```
+### Pair
 
-For a remote Windows, Linux, or WSL host, keep app-server on loopback and forward it over SSH:
+Scan the QR code from the app, then approve the code it shows:
 
 ```sh
-# Remote host
-CODEX_RELAY_APP_SERVER_REMOTE=ws://127.0.0.1:8788 npx codex-relay@latest --shared-app-server
-
-# Local computer; keep this tunnel open in a separate terminal
-ssh -N -L 8788:127.0.0.1:8788 user@remote-host
-codex resume --remote ws://127.0.0.1:8788 --all
+pnpm codex-relay:cli approve XXXX-XXXX
 ```
 
-For a stable always-on endpoint, keep app-server on loopback, protect it with a capability token,
-and terminate TLS in your existing reverse proxy. The server process receives only the token's
-SHA-256 digest on the command line:
+## Commands
 
-```sh
-# Server (store this value in your normal secret manager)
-export CODEX_RELAY_APP_SERVER_AUTH_TOKEN="$(openssl rand -hex 32)"
-export CODEX_RELAY_APP_SERVER_REMOTE=ws://127.0.0.1:8788
-npx codex-relay@latest --shared-app-server
+| Command                                    | What it does                                            |
+| ------------------------------------------ | ------------------------------------------------------- |
+| `pnpm dev`                                 | Start the relay under the watchdog.                     |
+| `pnpm codex-relay:cli`                     | Start the relay in the foreground.                      |
+| `pnpm codex-relay:cli --bg`                | Start the relay in the background.                      |
+| `pnpm codex-relay:cli --shared-app-server` | Share live Codex sessions with an attached terminal.    |
+| `pnpm codex-relay:cli qr`                  | Print the pairing QR of a running relay.                |
+| `pnpm codex-relay:cli approve XXXX-XXXX`   | Approve a pending phone.                                |
+| `pnpm codex-relay:cli clear`               | Sign out every paired phone.                            |
+| `pnpm codex-relay:cli doctor`              | Check the provider CLIs.                                |
+| `pnpm codex-relay:cli desktop-sync status` | Inspect the opt-in Codex Desktop shared-runtime canary. |
 
-# Configure your TLS proxy so wss://codex.example.com forwards to 127.0.0.1:8788.
-# Then, on an authorized client:
-export CODEX_RELAY_APP_SERVER_AUTH_TOKEN="<same secret>"
-codex resume --remote wss://codex.example.com \
-  --remote-auth-token-env CODEX_RELAY_APP_SERVER_AUTH_TOKEN --all
-```
+More detail on the server is in
+[packages/codex-relay/README.md](./packages/codex-relay/README.md).
 
-Never expose app-server through a non-loopback `ws://` listener, including on a tailnet. Codex CLI
-intentionally sends remote bearer tokens only over `wss://` or a local-only `ws://` connection.
-Use the SSH tunnel above for ad hoc access, or a TLS reverse proxy for a persistent endpoint.
+## Network and security
 
-An already-running standalone TUI cannot be converted in place. Exit it and reconnect with `--remote`. Shared mode requires a recent Codex CLI with app-server and remote-resume support. It uses a Unix socket on macOS, Linux, and WSL, or a loopback WebSocket by default on Windows.
+The relay listens on `0.0.0.0:8787` by default, and a paired phone can run agent
+turns and a terminal on your computer. Use it on a network you trust, or over a
+private network such as Tailscale. Set `HOST=127.0.0.1` to keep it local.
 
-Shared mode uses Codex's experimental app-server transport. A directly connected terminal TUI has its own WebSocket connection, which the relay cannot observe or reconnect. If that terminal reports a socket reset while the thread continues on mobile, reconnect it with the matching remote endpoint above and append the thread ID if needed.
+Never expose the Codex app-server on a non-loopback `ws://` address. The relay
+refuses that configuration; use an SSH tunnel or a TLS reverse proxy.
 
-### Push notifications
+For web previews over Tailscale, prefer
+[Tailscale Serve](https://tailscale.com/docs/features/tailscale-serve), because
+the iOS web view needs HTTPS.
 
-After pairing, open **Settings > Notifications** in the mobile app and enable either or both alerts:
-
-- **Turn complete** for completed or failed Codex turns
-- **Action required** for approval and input requests
-
-The relay sends only a generic alert plus opaque thread and turn identifiers needed to open the conversation. It does not send prompts, responses, commands, or approval text through the push service. Push support requires a native mobile build that includes `expo-notifications`; an OTA update alone cannot add that native module.
-
-## Network Setup
-
-Your phone must be able to open the `Mobile:` URL printed by Codex Relay.
-
-- Same Wi-Fi usually works.
-- Tailscale is a good default when the devices are on different networks.
-
-### Tailscale and Web Previews
-
-Pairing only makes the Codex Relay server reachable. If you open a local web
-app from the mobile Web preview, that app's port must also be reachable from
-the phone.
-
-When using Tailscale, prefer [Tailscale Serve](https://tailscale.com/docs/features/tailscale-serve)
-for preview ports so the iOS WebView loads the site over HTTPS. For example,
-if your local app runs on `http://127.0.0.1:3000`:
-
-```sh
-tailscale serve 3000
-```
-
-Tailscale prints an `https://<machine>.<tailnet>.ts.net` URL. Open that HTTPS
-URL in the mobile Web preview instead of `http://100.x.y.z:3000`. If the Web
-preview says App Transport Security requires a secure connection, the app is
-trying to load a plain HTTP URL; expose that same port with `tailscale serve`
-or another HTTPS tunnel and retry.
-
-The mobile Web preview also detects `http://100.x.y.z:<port>` and
-`http://<machine>.<tailnet>.ts.net:<port>` URLs. When detected, tap **Serve**
-in the Tailscale row to run Tailscale Serve for that port from the relay machine
-and switch the preview to the returned HTTPS URL automatically.
-
-## Contributing
-
-Please use English as the default language for GitHub issues, pull requests,
-and maintainer-facing discussions. If English is difficult, start with a short
-English summary and then include the rest in the language you are most
-comfortable using.
-
-Before opening a connection issue, confirm the network checklist in the issue
-template. Most pairing failures happen because the phone cannot reach the relay
-URL printed by the computer.
-
-Changes to the published `codex-relay` package should include a changeset:
-
-```sh
-pnpm changeset
-```
-
-Commit the generated file with the change. The release workflow maintains a
-release pull request and publishes it after that pull request is merged. See
-[the Changesets guide](./.changeset/README.md) for the release process.
-
-## Common Commands
-
-| Command                                      | What it does                                        |
-| -------------------------------------------- | --------------------------------------------------- |
-| `npx codex-relay@latest`                     | Start the relay and print a pairing QR.             |
-| `npx codex-relay@latest --bg`                | Keep the relay running in the background.           |
-| `npx codex-relay@latest --shared-app-server` | Share live sessions with an attached terminal TUI.  |
-| `pnpm --filter codex-relay dev`              | Start Agent Relay without modifying Codex Desktop.  |
-| `npx codex-relay@latest qr`                  | Print the current pairing QR for an existing relay. |
-| `npx codex-relay@latest approve XXXX-XXXX`   | Approve a pending mobile pairing request.           |
-| `npx codex-relay@latest clear`               | Sign out every paired mobile app.                   |
+Push notifications are off in a default build of this fork. The app config
+removes the iOS push entitlement so that a free Apple developer team can sign
+it, and no Expo project id is included. To use push, remove
+`with-no-push-entitlement.js` from the plugins and set
+`EXPO_PUBLIC_EAS_PROJECT_ID`.
 
 ## Configuration
 
-The relay listens on `0.0.0.0:8787` by default.
+| Variable                            | Purpose                                                           |
+| ----------------------------------- | ----------------------------------------------------------------- |
+| `PORT`                              | Server port. Defaults to `8787`.                                  |
+| `HOST`                              | Listen host. Defaults to `0.0.0.0`.                               |
+| `CODEX_RELAY_WORKSPACE_PATH`        | Workspace the agents use.                                         |
+| `CODEX_RELAY_HOME`                  | Directory for pairing data, state, and logs.                      |
+| `CODEX_RELAY_APP_SERVER_MODE`       | `stdio` (default), `socket`, or `daemon`.                         |
+| `CODEX_RELAY_APP_SERVER_REMOTE`     | Shared app-server endpoint: `unix://` or a loopback `ws://`.      |
+| `CODEX_RELAY_APP_SERVER_AUTH_TOKEN` | Capability token for the shared app-server.                       |
+| `CODEX_HOME`                        | Codex home directory. The active custom provider is read from it. |
+| `CODEX_BIN`                         | Codex executable.                                                 |
+| `CLAUDE_BIN`                        | Claude Code executable.                                           |
+| `CURSOR_AGENT_BIN`                  | Cursor Agent executable.                                          |
 
-| Variable                            | Purpose                                                             |
-| ----------------------------------- | ------------------------------------------------------------------- |
-| `PORT`                              | Server port. Defaults to `8787`.                                    |
-| `HOST`                              | Listen host. Defaults to `0.0.0.0`.                                 |
-| `CODEX_RELAY_WORKSPACE_PATH`        | Workspace path Codex should use. Defaults to the current directory. |
-| `CODEX_RELAY_AUTH_DB_PATH`          | Pairing and session database path.                                  |
-| `CODEX_RELAY_APP_SERVER_MODE`       | `socket` for shared terminal/mobile sessions; defaults to `stdio`.  |
-| `CODEX_RELAY_APP_SERVER_REMOTE`     | Shared endpoint: `unix://` or loopback `ws://IP:PORT`.              |
-| `CODEX_RELAY_APP_SERVER_AUTH_TOKEN` | Optional capability token for the shared listener and clients.      |
-| `CODEX_BIN`                         | Codex CLI executable path.                                          |
-| `CODEX_HOME`                        | Codex home directory for reading local session metadata.            |
-
-Background mode writes runtime files under `.codex-relay/` in the current
-workspace, including server logs, process state, and pairing data.
-
-## Troubleshooting
-
-If `qr` cannot find a server, start one first:
+## Development
 
 ```sh
-npx codex-relay@latest
+pnpm typecheck
+pnpm lint
+TMPDIR=/tmp pnpm test
 ```
 
-If another process is using the local pairing database, use the existing server:
-
-```sh
-npx codex-relay@latest qr
-```
-
-If the mobile app cannot connect, confirm that the phone can reach the printed
-`Mobile:` URL and that your firewall allows traffic on the relay port.
-
-Connection checklist:
-
-- Are the phone and computer on the same Wi-Fi or LAN?
-- If keeping the same network is difficult, are both devices connected through
-  Tailscale or another reachable private network?
-- Can the phone open the exact `Mobile:` URL printed by the relay?
-- Does the computer firewall allow inbound traffic on the relay port, usually
-  `8787`?
+Build `codex-relay` once before running the tests. On macOS, set `TMPDIR=/tmp`:
+the default temporary path is too long for the Unix sockets the tests open. A few
+tests read `~/.codex`, so they can fail if you have a custom Codex provider
+configured.
 
 ## License
 
-Codex Relay is licensed under the Apache License 2.0. See [LICENSE](./LICENSE).
-
-The Codex Relay name, logos, app icons, screenshots, and other brand assets are
-not licensed under Apache-2.0. See [TRADEMARKS.md](./TRADEMARKS.md).
+[Apache-2.0](./LICENSE), the same as upstream. See [NOTICE](./NOTICE) for
+attribution and [TRADEMARKS.md](./TRADEMARKS.md) for names and marks.

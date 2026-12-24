@@ -1,12 +1,12 @@
 name: Bug report
-description: Report a reproducible problem with Codex Relay.
+description: Report a reproducible problem with Agent Relay.
 title: "[Bug]: "
 labels: ["bug"]
 body:
   - type: markdown
     attributes:
       value: |
-        Thanks for helping improve Codex Relay.
+        Thanks for helping improve Agent Relay.
 
         Please write issues in English by default. If English is difficult, start with a short English summary and then add details in your preferred language.
   - type: checkboxes
@@ -34,13 +34,13 @@ body:
         - label: If staying on the same network is difficult, I tried Tailscale or another reachable private network.
         - label: I confirmed that the phone can open the `Mobile:` URL printed by the relay.
         - label: I confirmed that the relay computer firewall allows inbound traffic on the relay port.
-        - label: If the printed URL was not reachable, I tried setting `CODEX_RELAY_PUBLIC_URL` to a reachable LAN, Tailscale, or tunnel URL.
+        - label: If the printed URL was not reachable, I tried the other candidate addresses printed by the relay.
   - type: input
     id: versions
     attributes:
       label: Versions
-      description: Include the Codex Relay version, Node.js version, OS, and mobile app version if known.
-      placeholder: codex-relay 0.0.0, Node 22.14, macOS 15, iOS app 1.0
+      description: Include the Agent Relay version, Node.js version, OS, and mobile app version if known.
+      placeholder: agent-relay commit SHA, Node 22.14, macOS 15, iOS app 1.0
     validations:
       required: true
   - type: textarea
@@ -48,7 +48,7 @@ body:
     attributes:
       label: Steps to reproduce
       placeholder: |
-        1. Run `npx codex-relay@latest`
+        1. Run `pnpm dev`
         2. Scan the QR code
         3. Tap ...
     validations:
