@@ -165,7 +165,7 @@ describe("provider doctor", () => {
     expect(result.codexRemote).not.toHaveProperty("action");
   });
 
-  it("reports the Proxy realtime websocket gap without blocking Responses turns", async () => {
+  it("flags unverified realtime support on a custom gateway without blocking Responses turns", async () => {
     const home = codexHomeWithProviderKey("PROXY_KEY");
     writeFileSync(join(home, ".env"), "PROXY_KEY=fixture-secret\n", {
       encoding: "utf8",
@@ -192,11 +192,11 @@ describe("provider doctor", () => {
 
     expect(result.providers[0]).toMatchObject({ provider: "codex", status: "ready" });
     expect(result.codexRealtime).toMatchObject({
-      status: "unavailable",
+      status: "action_required",
       provider: "proxy",
       baseUrl: "https://proxy.test",
       featureEnabled: true,
-      message: expect.stringContaining("HTTP 404"),
+      message: expect.stringContaining("has not been verified"),
     });
     expect(result.providerRealtime).toEqual(result.codexRealtime);
     expect(result.desktopSync).toMatchObject({

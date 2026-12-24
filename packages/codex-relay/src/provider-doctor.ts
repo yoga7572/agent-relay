@@ -88,17 +88,6 @@ async function doctorCodexRealtime(
   const features = await probeCommand(runCommand, binary, ["features", "list"]);
   const featureEnabled =
     features.ok && /^realtime_conversation\s+.+\s+true\s*$/mu.test(features.output);
-  if (config?.modelProvider === "proxy") {
-    return {
-      status: "unavailable",
-      provider: config.modelProvider,
-      baseUrl: config.baseUrl,
-      featureEnabled,
-      message:
-        "Proxy Responses turns are ready, but proxy.test does not expose the Codex realtime WebSocket endpoint (live probe returned HTTP 404).",
-      action: "Keep realtime disabled; use normal streamed turns through proxy.test.",
-    };
-  }
   if (!featureEnabled) {
     return {
       status: "action_required",
@@ -107,6 +96,19 @@ async function doctorCodexRealtime(
       featureEnabled: false,
       message: "Codex realtime conversation is an upstream experimental feature and is disabled.",
       action: "Enable realtime_conversation only with a provider that exposes realtime WebSocket.",
+    };
+  }
+  if (config?.baseUrl) {
+    // Custom gateways often implement Responses streaming but not the realtime
+    // WebSocket endpoint, and the doctor does not probe for it.
+    return {
+      status: "action_required",
+      provider: config.modelProvider,
+      baseUrl: config.baseUrl,
+      featureEnabled: true,
+      message: `The custom provider "${config.modelProvider}" has not been verified to expose the Codex realtime WebSocket endpoint.`,
+      action:
+        "Confirm that the gateway supports realtime WebSocket, or keep realtime disabled and use normal streamed turns.",
     };
   }
   return {
